@@ -37,6 +37,7 @@
         <item name="vwAccent">@color/vw_accent_light</item>
         <item name="vwWarn">@color/vw_warn_light</item>
         <item name="vwSection">@color/vw_section_light</item>
+        <item name="vwOnAccent">@color/vw_on_accent</item>
     </style>
 
 </resources>

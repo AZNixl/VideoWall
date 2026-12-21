@@ -68,7 +68,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -96,7 +95,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_PERM = 1001;
     /** 用 SAF 让用户选一个字幕文件。 */
     private static final int REQ_PICK_SRT = 1002;
-    private static final int THUMB_CACHE_LIMIT = 120;
+    private static final int THUMB_CACHE_BYTES = (int) Math.min(
+            24L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8);
     private static final long SEEK_STEP_MS = 10_000L;
 
     // 界面用色。
@@ -108,6 +108,7 @@ public class MainActivity extends AppCompatActivity {
     private int CARD;
     private int STROKE;
     private int ACCENT;
+    private int ON_ACCENT;
     private int WARN;
     private int MUTED;
     private int SECTION_ACCENT;
@@ -125,15 +126,18 @@ public class MainActivity extends AppCompatActivity {
      * 一律保持深色半透明 —— 它们底下是不确定亮度的视频，
      * 跟主题走反而会在亮色主题下糊成一片。这是有意为之，不是漏改。
      */
-    private static final int OVER_VIDEO_SCRIM = 0xB3000000;
-    private static final int OVER_VIDEO_CHIP = 0x33FFFFFF;
-    private static final int OVER_VIDEO_LABEL = 0x99000000;
-    private static final int OVER_VIDEO_BTN = 0x8C000000;
+    private static final int OVER_VIDEO_SCRIM = PlayerUi.SCRIM;
+    private static final int OVER_VIDEO_CHIP = PlayerUi.CHIP;
 
     private float dp;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
-    private final Map<Long, Bitmap> thumbCache = new HashMap<>();
+    private final android.util.LruCache<Long, Bitmap> thumbCache =
+            new android.util.LruCache<Long, Bitmap>(THUMB_CACHE_BYTES) {
+                @Override protected int sizeOf(Long id, Bitmap bitmap) {
+                    return bitmap.getAllocationByteCount();
+                }
+            };
 
     private Prefs prefs;
 
@@ -162,10 +166,10 @@ public class MainActivity extends AppCompatActivity {
     private int insetGestureRight;
 
     // ---- 数据
-    private final List<Item> allItems = new ArrayList<>();
-    private final List<Folder> folders = new ArrayList<>();
-    private final List<Item> picked = new ArrayList<>();
-    private Folder openedFolder;
+    private final List<MediaItem> allItems = new ArrayList<>();
+    private final List<MediaFolder> folders = new ArrayList<>();
+    private final List<MediaItem> picked = new ArrayList<>();
+    private MediaFolder openedFolder;
     private boolean loading = true;
     /** 媒体库只会加载一次；介绍页和 onResume 都可能触发，得防重入。 */
     private boolean libraryLoadStarted;
@@ -280,63 +284,6 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------------ 模型
 
-    private static class Item {
-        final long id;
-        final String name;
-        final String size;
-        /** 原始字节数。`size` 是给人看的格式化串，排序得用这个。 */
-        long sizeBytes;
-        final long durationMs;
-        final long dateAdded;
-        final long bucketId;
-        final String bucketName;
-        /**
-         * 所在目录的相对路径（形如 `DCIM/Camera`，无前后斜杠）。树形目录模式用。
-         * 拿不到就是空串 —— 那种视频在树里归到「未分类」下。
-         */
-        String relDir = "";
-
-        /** 起播前探测出的显示分辨率（已按旋转角修正）；未知为 0。 */
-        int videoW;
-        int videoH;
-        /** 起播前探测出的编码与平台会选用的解码器。 */
-        String videoMime = "";
-        String videoDecoder = "";
-        int videoDecoderMax;
-
-        Item(long id, String name, String size, long durationMs, long dateAdded,
-             long bucketId, String bucketName) {
-            this.id = id;
-            this.name = name;
-            this.size = size;
-            this.durationMs = durationMs;
-            this.dateAdded = dateAdded;
-            this.bucketId = bucketId;
-            this.bucketName = bucketName;
-        }
-
-        /** 链式补一个原始字节数（构造参数已经够多了，不想再加一个）。 */
-        Item withSize(long bytes) {
-            this.sizeBytes = bytes;
-            return this;
-        }
-
-        Uri uri() {
-            return ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
-        }
-    }
-
-    private static class Folder {
-        final long id;
-        final String name;
-        final List<Item> items = new ArrayList<>();
-
-        Folder(long id, String name) {
-            this.id = id;
-            this.name = name;
-        }
-    }
-
     private class Cell {
         FrameLayout root;
         VideoView vv;
@@ -359,6 +306,12 @@ public class MainActivity extends AppCompatActivity {
         ImageView zoomButton;
         boolean userSeeking;
         boolean highlighted;
+        boolean leftEdge;
+        boolean rightEdge;
+        boolean bottomEdge;
+        boolean compactControls;
+        boolean zoomIconActive;
+        int lastSeekSecond = -1;
         /** 这一格已被作废（reset 过或已解码失败）。迟到的 onPrepared 一律不再当作有效事件。 */
         boolean stale;
         String name = "";
@@ -401,10 +354,11 @@ public class MainActivity extends AppCompatActivity {
             placeholder.setVisibility(View.VISIBLE);
             nameLabel.setText("");
             highlighted = false;
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.BLACK);
-            bg.setCornerRadius(6 * dp);
-            root.setBackground(bg);
+            userSeeking = false;
+            lastSeekSecond = -1;
+            root.setBackgroundColor(Color.BLACK);
+            root.setForeground(null);
+            badge.setTextColor(PlayerUi.FOCUS);
         }
     }
 
@@ -438,6 +392,7 @@ public class MainActivity extends AppCompatActivity {
         CARD = p.card;
         STROKE = p.stroke;
         ACCENT = p.accent;
+        ON_ACCENT = p.onAccent;
         WARN = p.warn;
         MUTED = p.textSecondary;
         SECTION_ACCENT = p.section;
@@ -615,7 +570,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
-        thumbCache.clear();
+        thumbCache.evictAll();
         pool.shutdownNow();
         super.onDestroy();
     }
@@ -740,7 +695,7 @@ public class MainActivity extends AppCompatActivity {
             pickView.setPadding(insetLeft, insetTop, insetRight, 0);
         }
         if (pickBottomBar != null) {
-            pickBottomBar.setPadding(d(10), d(6), d(10), insetBottom + d(8));
+            pickBottomBar.setPadding(d(16), d(10), d(16), insetBottom + d(12));
         }
         if (topBar != null) {
             topBar.setPadding(insetLeft + d(12), insetTop + d(8), insetRight + d(12), d(8));
@@ -760,16 +715,14 @@ public class MainActivity extends AppCompatActivity {
     private void applyCellChromeInsets() {
         if (cells[0] == null) return;
         int lift = insetGestureBottom + d(20);
-        int cols = Math.max(1, appliedCols);
-        int rows = Math.max(1, appliedRows);
+
         for (int i = 0; i < MAX_CELLS; i++) {
             Cell c = cells[i];
             if (c == null || c.bottomOverlay == null) continue;
 
-            int col = i % cols;
-            boolean leftEdge = col == 0;
-            boolean rightEdge = col == cols - 1;
-            boolean bottomRow = (i / cols) == (rows - 1);
+            boolean leftEdge = c.leftEdge;
+            boolean rightEdge = c.rightEdge;
+            boolean bottomRow = c.bottomEdge;
 
             int wantBottom = bottomRow ? lift : d(6);
             if (c.bottomOverlay.getLayoutParams() instanceof FrameLayout.LayoutParams) {
@@ -1129,9 +1082,11 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(d(20), d(4), d(20), d(4));
 
         fillBrowseDialog(box);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box, new ScrollView.LayoutParams(-1, -2));
         new MaterialAlertDialogBuilder(this)
                 .setTitle("浏览设置")
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton("完成", null)
                 .show();
     }
@@ -1311,7 +1266,8 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             TextView chip = new TextView(this);
-            chip.setTextSize(13);
+            chip.setTextSize(14);
+            chip.setMinHeight(d(48));
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(d(14), d(8), d(14), d(8));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -1397,32 +1353,30 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(d(14), d(12), d(14), d(8));
+        top.setPadding(d(16), d(8), d(8), d(8));
 
-        TextView title = new TextView(this);
-        title.setText("视频墙");
-        title.setTextColor(TEXT_PRIMARY);
-        title.setTextSize(19);
-        title.getPaint().setFakeBoldText(true);
+        TextView title = WallUi.title(this, "视频墙", TEXT_PRIMARY);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
         // 顶栏三个操作键，全用图标：主题切换、文件夹排布切换、设置。
         // 纯文字按钮在标题旁边显得散，图标紧凑也更容易一眼认出来。
-        themeButton = pillIcon(R.drawable.ic_theme_auto, v -> toggleTheme());
+        themeButton = WallUi.icon(this, R.drawable.ic_theme_auto, TEXT_PRIMARY, "切换主题", v -> toggleTheme());
         top.addView(themeButton);
 
         // 这个键现在开的是「浏览设置」弹窗，里面既有排布也有排序 ——
         // 单独一个"列表/网格"切换键能表达的东西太少，排序只能窝在设置页深处。
-        layoutToggleButton = pillIcon(R.drawable.ic_view_list, v -> showBrowseDialog());
+        layoutToggleButton = WallUi.icon(this, R.drawable.ic_view_list, TEXT_PRIMARY, "浏览与排序", v -> showBrowseDialog());
         top.addView(layoutToggleButton);
 
-        top.addView(pillIcon(R.drawable.ic_settings,
+        top.addView(WallUi.icon(this, R.drawable.ic_settings, TEXT_PRIMARY, "设置",
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         col.addView(top);
 
         breadcrumb = new TextView(this);
         breadcrumb.setTextColor(TEXT_PRIMARY);
-        breadcrumb.setTextSize(14);
+        breadcrumb.setTextSize(16);
+        breadcrumb.setMinHeight(d(48));
+        breadcrumb.setGravity(Gravity.CENTER_VERTICAL);
         breadcrumb.setPadding(d(14), d(4), d(14), d(10));
         breadcrumb.setVisibility(View.GONE);
         breadcrumb.setOnClickListener(v -> showFolders());
@@ -1432,7 +1386,7 @@ public class MainActivity extends AppCompatActivity {
         sv.setBackgroundColor(BG);
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(d(10), 0, d(10), d(10));
+        listContainer.setPadding(d(WallUi.PAGE), 0, d(WallUi.PAGE), d(16));
         sv.addView(listContainer);
 
         // 下拉刷新。媒体库是启动时一次性缓存的 —— 在别的应用里刚拍了视频、
@@ -1446,7 +1400,8 @@ public class MainActivity extends AppCompatActivity {
 
         pickBottomBar = new LinearLayout(this);
         pickBottomBar.setOrientation(LinearLayout.VERTICAL);
-        pickBottomBar.setPadding(d(10), d(6), d(10), d(8));
+        pickBottomBar.setBackgroundColor(CARD);
+        pickBottomBar.setPadding(d(16), d(10), d(16), d(12));
 
         slotsBar = new LinearLayout(this);
         slotsBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1455,7 +1410,9 @@ public class MainActivity extends AppCompatActivity {
         startButton = new TextView(this);
         startButton.setText("先选视频");
         startButton.setTextColor(TEXT3);
-        startButton.setTextSize(16);
+        startButton.setTextSize(17);
+        startButton.setMinHeight(d(54));
+        startButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         startButton.setGravity(Gravity.CENTER);
         startButton.setPadding(0, d(15), 0, d(15));
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(-1, -2);
@@ -1470,42 +1427,56 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderSlots() {
         slotsBar.removeAllViews();
-        for (int i = 0; i < MAX_CELLS; i++) {
-            boolean has = i < picked.size();
-            TextView slot = new TextView(this);
-            slot.setText(has ? (i + 1) + ". " + picked.get(i).name : (i + 1) + ". 空");
-            slot.setTextSize(11);
-            slot.setTextColor(has ? TEXT_PRIMARY : TEXT3);
-            slot.setMaxLines(1);
-            slot.setGravity(Gravity.CENTER_VERTICAL);
-            slot.setPadding(d(8), d(9), d(8), d(9));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(has ? CHIP_ON : CARD);
-            bg.setCornerRadius(9 * dp);
-            bg.setStroke(d(1), has ? ACCENT : STROKE);
-            slot.setBackground(bg);
-            if (has) {
-                final int idx = i;
+        int count = picked.size();
+        slotsBar.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < MAX_CELLS && count > 0; i++) {
+            MediaItem item = i < count ? picked.get(i) : null;
+            FrameLayout slot = new FrameLayout(this);
+            slot.setBackground(WallUi.surface(this, item == null ? CHIP : CHIP_ON, 12));
+            slot.setClipToOutline(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, d(56), 1f);
+            lp.setMargins(i == 0 ? 0 : d(4), 0, i == MAX_CELLS - 1 ? 0 : d(4), 0);
+            slotsBar.addView(slot, lp);
+
+            if (item != null) {
+                if (prefs.showThumbnails()) {
+                    ImageView image = new ImageView(this);
+                    WallUi.roundImage(image, CHIP_ON);
+                    slot.addView(image, new FrameLayout.LayoutParams(-1, -1));
+                    loadThumb(item, image);
+                }
+                TextView label = new TextView(this);
+                label.setText((i + 1) + "   ×");
+                label.setTextColor(Color.WHITE);
+                label.setTextSize(14);
+                label.setGravity(Gravity.CENTER);
+                label.setBackground(WallUi.surface(this, 0xB3000000, 10));
+                FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(d(46), d(28));
+                badge.gravity = Gravity.CENTER;
+                slot.addView(label, badge);
+                slot.setContentDescription("移除第 " + (i + 1) + " 路：" + item.name);
+                slot.setFocusable(true);
                 slot.setOnClickListener(v -> {
-                    picked.remove(idx);
+                    if (!picked.remove(item)) return;
                     savePick();
                     refreshPickUi();
                 });
+            } else {
+                TextView empty = new TextView(this);
+                empty.setText(String.valueOf(i + 1));
+                empty.setGravity(Gravity.CENTER);
+                empty.setTextColor(TEXT3);
+                empty.setTextSize(16);
+                slot.addView(empty, new FrameLayout.LayoutParams(-1, -1));
             }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-            lp.setMargins(d(3), 0, d(3), 0);
-            slot.setLayoutParams(lp);
-            slotsBar.addView(slot);
         }
 
-        int n = picked.size();
-
-        GradientDrawable sb = new GradientDrawable();
-        sb.setColor(n > 0 ? ACCENT : CHIP);
-        sb.setCornerRadius(12 * dp);
-        startButton.setBackground(sb);
-        startButton.setTextColor(n > 0 ? Color.WHITE : TEXT3);
-        startButton.setText(n > 0 ? ("开始播放 · " + n + " 路") : "先选视频");
+        boolean ready = count > 0;
+        startButton.setEnabled(ready);
+        startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
+                WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));
+        startButton.setTextColor(ready ? ON_ACCENT : MUTED);
+        startButton.setText(ready ? "开始播放 · " + count + " 路" : "选择视频后播放，最多 4 路");
     }
 
     private void refreshPickUi() {
@@ -1537,6 +1508,7 @@ public class MainActivity extends AppCompatActivity {
     // ---- 视频模式：所有视频平铺，不分文件夹
 
     private void renderAllVideos() {
+        listContainer.removeAllViews();
         if (loading) {
             listContainer.addView(hint("正在读取媒体库…"));
             return;
@@ -1545,8 +1517,15 @@ public class MainActivity extends AppCompatActivity {
             listContainer.addView(hint("媒体库里还没有视频"));
             return;
         }
-        Folder all = new Folder(-1, "全部视频");
-        all.items.addAll(allItems);
+        MediaFolder all = new MediaFolder(-1, "全部视频");
+        LinkedHashMap<Long, String> hidden = Prefs.parseFolders(prefs.excludedFolders());
+        for (MediaItem item : allItems) {
+            if (!hidden.containsKey(item.bucketId)) all.items.add(item);
+        }
+        if (all.items.isEmpty()) {
+            listContainer.addView(hint("没有可显示的视频，请检查隐藏文件夹设置"));
+            return;
+        }
         Collections.sort(all.items, itemComparator());
         renderVideos(all);
     }
@@ -1558,7 +1537,7 @@ public class MainActivity extends AppCompatActivity {
         /** 从根到这里的路径（"A/B"），用作展开状态的 key。 */
         final String path;
         final Map<String, TreeNode> children = new LinkedHashMap<>();
-        final List<Item> videos = new ArrayList<>();
+        final List<MediaItem> videos = new ArrayList<>();
 
         TreeNode(String name, String path) {
             this.name = name;
@@ -1586,14 +1565,14 @@ public class MainActivity extends AppCompatActivity {
             addTreeRows(child, 0);
         }
         // 直接躺在存储根目录下的视频（relDir 为空）
-        for (Item it : root.videos) {
+        for (MediaItem it : root.videos) {
             listContainer.addView(treeVideoRow(it));
         }
     }
 
     private TreeNode buildTree() {
         TreeNode root = new TreeNode("", "");
-        for (Item it : allItems) {
+        for (MediaItem it : allItems) {
             TreeNode node = root;
             if (it.relDir != null && !it.relDir.isEmpty()) {
                 StringBuilder path = new StringBuilder();
@@ -1621,7 +1600,7 @@ public class MainActivity extends AppCompatActivity {
         for (TreeNode child : node.children.values()) {
             addTreeRows(child, depth + 1);
         }
-        for (Item it : node.videos) {
+        for (MediaItem it : node.videos) {
             listContainer.addView(treeVideoRow(it));
         }
     }
@@ -1680,7 +1659,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 树里的视频行：拿普通的行加个左边距当缩进。 */
-    private View treeVideoRow(Item it) {
+    private View treeVideoRow(MediaItem it) {
         View v = videoRow(it);
         if (v.getLayoutParams() instanceof LinearLayout.LayoutParams) {
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) v.getLayoutParams();
@@ -1740,11 +1719,11 @@ public class MainActivity extends AppCompatActivity {
         LinkedHashMap<Long, String> hidden = Prefs.parseFolders(prefs.excludedFolders());
 
         // 先收集要显示的文件夹（「全部视频」+ 未被排除的），再决定用列表还是网格渲染
-        List<Folder> show = new ArrayList<>();
+        List<MediaFolder> show = new ArrayList<>();
         List<Integer> counts = new ArrayList<>();
 
-        Folder all = new Folder(-1, "全部视频");
-        for (Item it : allItems) {
+        MediaFolder all = new MediaFolder(-1, "全部视频");
+        for (MediaItem it : allItems) {
             if (!hidden.containsKey(it.bucketId)) all.items.add(it);
         }
         Collections.sort(all.items, itemComparator());
@@ -1752,7 +1731,7 @@ public class MainActivity extends AppCompatActivity {
         counts.add(all.items.size());
 
         int hiddenCount = 0;
-        for (Folder f : folders) {
+        for (MediaFolder f : folders) {
             if (hidden.containsKey(f.id)) {
                 hiddenCount++;
                 continue;
@@ -1793,7 +1772,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void openFolder(Folder f) {
+    private void openFolder(MediaFolder f) {
         openedFolder = f;
         breadcrumb.setText("‹  " + f.name);
         breadcrumb.setVisibility(View.VISIBLE);
@@ -1801,27 +1780,30 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 两列网格里的文件夹卡：图标 + 名称 + 数量，竖排。 */
-    private View folderCard(Folder f, int count) {
+    private View folderCard(MediaFolder f, int count) {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(d(12), d(12), d(12), d(12));
         card(v);
 
-        TextView icon = new TextView(this);
-        icon.setText("▤");
-        icon.setTextSize(16);
-        icon.setTextColor(ACCENT);
-        icon.setGravity(Gravity.CENTER);
-        GradientDrawable ibg = new GradientDrawable();
-        ibg.setColor(CHIP_ON);
-        ibg.setCornerRadius(9 * dp);
-        icon.setBackground(ibg);
-        v.addView(icon, new LinearLayout.LayoutParams(d(34), d(34)));
+        if (prefs.showThumbnails() && !f.items.isEmpty() && Build.VERSION.SDK_INT >= 29) {
+            ImageView cover = new ImageView(this);
+            WallUi.roundImage(cover, CHIP);
+            v.addView(cover, new LinearLayout.LayoutParams(-1, d(90)));
+            loadThumb(f.items.get(0), cover);
+        } else {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.drawable.ic_view_grid);
+            icon.setColorFilter(ACCENT);
+            icon.setPadding(d(9), d(9), d(9), d(9));
+            icon.setBackground(WallUi.surface(this, CHIP_ON, 12));
+            v.addView(icon, new LinearLayout.LayoutParams(d(42), d(42)));
+        }
 
         TextView n = new TextView(this);
         n.setText(f.name);
         n.setTextColor(TEXT_PRIMARY);
-        n.setTextSize(13);
+        n.setTextSize(16);
         n.setMaxLines(2);
         n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1831,7 +1813,7 @@ public class MainActivity extends AppCompatActivity {
         TextView c = new TextView(this);
         c.setText(count + " 个视频");
         c.setTextColor(MUTED);
-        c.setTextSize(11);
+        c.setTextSize(14);
         v.addView(c, new LinearLayout.LayoutParams(-1, -2));
 
         v.setOnClickListener(x -> openFolder(f));
@@ -1843,14 +1825,14 @@ public class MainActivity extends AppCompatActivity {
         TextView t = new TextView(this);
         t.setText("已隐藏 " + count + " 个文件夹（其中的视频也不进「全部视频」）· 点这里调整");
         t.setTextColor(MUTED);
-        t.setTextSize(11);
+        t.setTextSize(14);
         t.setGravity(Gravity.CENTER);
         t.setPadding(d(14), d(18), d(14), d(18));
         t.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
         return t;
     }
 
-    private View folderRow(Folder f, int count) {
+    private View folderRow(MediaFolder f, int count) {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -1863,7 +1845,7 @@ public class MainActivity extends AppCompatActivity {
         TextView icon = new TextView(this);
         icon.setText("▤");
         icon.setTextSize(16);
-        icon.setTextColor(0xFF7F77DD);
+        icon.setTextColor(ACCENT);
         icon.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(d(34), d(34));
         GradientDrawable ibg = new GradientDrawable();
@@ -1878,12 +1860,13 @@ public class MainActivity extends AppCompatActivity {
         TextView n = new TextView(this);
         n.setText(f.name);
         n.setTextColor(TEXT_PRIMARY);
-        n.setTextSize(14);
+        n.setTextSize(16);
         n.setMaxLines(1);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView c = new TextView(this);
         c.setText(count + " 个视频");
         c.setTextColor(MUTED);
-        c.setTextSize(11);
+        c.setTextSize(14);
         col.addView(n);
         col.addView(c);
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1903,7 +1886,7 @@ public class MainActivity extends AppCompatActivity {
     // 排布跟着首页那个列表/网格开关走：首页用网格，进来也是网格 ——
     // 否则"我选了网格，点进文件夹又变回一列"，观感上就是没生效。
 
-    private void renderVideos(Folder f) {
+    private void renderVideos(MediaFolder f) {
         listContainer.removeAllViews();
         if (prefs.folderGrid()) {
             for (int i = 0; i < f.items.size(); i += 2) {
@@ -1924,14 +1907,14 @@ public class MainActivity extends AppCompatActivity {
                 listContainer.addView(row);
             }
         } else {
-            for (Item it : f.items) {
+            for (MediaItem it : f.items) {
                 listContainer.addView(videoRow(it));
             }
         }
     }
 
     /** 两列网格里的视频卡：缩略图（右上角带勾）+ 文件名 + 时长/大小。 */
-    private View videoCard(Item it) {
+    private View videoCard(MediaItem it) {
         boolean selected = picked.contains(it);
 
         LinearLayout v = new LinearLayout(this);
@@ -1941,7 +1924,7 @@ public class MainActivity extends AppCompatActivity {
         if (selected) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(CHIP_ON);
-            bg.setCornerRadius(12 * dp);
+            bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
             v.setBackground(bg);
         }
@@ -1965,7 +1948,7 @@ public class MainActivity extends AppCompatActivity {
         TextView check = new TextView(this);
         check.setText(selected ? "✓" : "");
         check.setTextSize(13);
-        check.setTextColor(Color.WHITE);
+        check.setTextColor(selected ? ON_ACCENT : Color.WHITE);
         check.setGravity(Gravity.CENTER);
         GradientDrawable cb = new GradientDrawable();
         cb.setColor(selected ? ACCENT : 0x66000000);
@@ -1979,17 +1962,17 @@ public class MainActivity extends AppCompatActivity {
         TextView n = new TextView(this);
         n.setText(it.name);
         n.setTextColor(TEXT_PRIMARY);
-        n.setTextSize(12);
+        n.setTextSize(15);
         n.setMaxLines(2);
-        n.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
         nlp.setMargins(0, d(8), 0, 0);
         v.addView(n, nlp);
 
         TextView m = new TextView(this);
-        m.setText(mmss(it.durationMs) + "  " + it.size);
+        m.setText(MediaFormatter.mmss(it.durationMs) + "  " + it.size);
         m.setTextColor(MUTED);
-        m.setTextSize(11);
+        m.setTextSize(13);
         v.addView(m, new LinearLayout.LayoutParams(-1, -2));
 
         v.setOnClickListener(x -> {
@@ -2000,7 +1983,7 @@ public class MainActivity extends AppCompatActivity {
         return v;
     }
 
-    private View videoRow(Item it) {
+    private View videoRow(MediaItem it) {
         boolean selected = picked.contains(it);
 
         LinearLayout r = new LinearLayout(this);
@@ -2011,7 +1994,7 @@ public class MainActivity extends AppCompatActivity {
         if (selected) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(CHIP_ON);
-            bg.setCornerRadius(12 * dp);
+            bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
             r.setBackground(bg);
         }
@@ -2022,7 +2005,8 @@ public class MainActivity extends AppCompatActivity {
         if (prefs.showThumbnails()) {
             ImageView th = new ImageView(this);
             th.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            th.setLayoutParams(new LinearLayout.LayoutParams(d(78), d(48)));
+            WallUi.roundImage(th, CHIP);
+            th.setLayoutParams(new LinearLayout.LayoutParams(d(88), d(54)));
             r.addView(th);
             loadThumb(it, th);
         }
@@ -2033,12 +2017,13 @@ public class MainActivity extends AppCompatActivity {
         TextView n = new TextView(this);
         n.setText(it.name);
         n.setTextColor(TEXT_PRIMARY);
-        n.setTextSize(13);
+        n.setTextSize(16);
         n.setMaxLines(1);
+        n.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView m = new TextView(this);
-        m.setText(mmss(it.durationMs) + "   " + it.size);
+        m.setText(MediaFormatter.mmss(it.durationMs) + "   " + it.size);
         m.setTextColor(MUTED);
-        m.setTextSize(11);
+        m.setTextSize(13);
         col.addView(n);
         col.addView(m);
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -2046,7 +2031,7 @@ public class MainActivity extends AppCompatActivity {
         TextView check = new TextView(this);
         check.setText(selected ? "✓" : "");
         check.setTextSize(14);
-        check.setTextColor(Color.WHITE);
+        check.setTextColor(selected ? ON_ACCENT : Color.WHITE);
         check.setGravity(Gravity.CENTER);
         GradientDrawable cb = new GradientDrawable();
         cb.setColor(selected ? ACCENT : 0x00000000);
@@ -2073,7 +2058,7 @@ public class MainActivity extends AppCompatActivity {
      * 每个缩略图还要重新 setImageBitmap一遍 —— 视频一多就卡，
      * 表现就是"点选不灵敏"，连点还会丢事件。
      */
-    private void togglePick(Item it) {
+    private void togglePick(MediaItem it) {
         if (picked.contains(it)) {
             picked.remove(it);
         } else {
@@ -2092,13 +2077,14 @@ public class MainActivity extends AppCompatActivity {
         if (selected) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(CHIP_ON);
-            bg.setCornerRadius(12 * dp);
+            bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
             row.setBackground(bg);
         } else {
             card(row);
         }
         check.setText(selected ? "✓" : "");
+        check.setTextColor(selected ? ON_ACCENT : Color.WHITE);
         GradientDrawable cb = new GradientDrawable();
         cb.setColor(selected ? ACCENT : 0x00000000);
         cb.setShape(GradientDrawable.OVAL);
@@ -2111,13 +2097,14 @@ public class MainActivity extends AppCompatActivity {
         if (selected) {
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(CHIP_ON);
-            bg.setCornerRadius(12 * dp);
+            bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
             cardView.setBackground(bg);
         } else {
             card(cardView);
         }
         check.setText(selected ? "✓" : "");
+        check.setTextColor(selected ? ON_ACCENT : Color.WHITE);
         GradientDrawable cb = new GradientDrawable();
         cb.setColor(selected ? ACCENT : 0x66000000);
         cb.setShape(GradientDrawable.OVAL);
@@ -2130,7 +2117,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         StringBuilder sb = new StringBuilder();
-        for (Item it : picked) {
+        for (MediaItem it : picked) {
             if (sb.length() > 0) sb.append(',');
             sb.append(it.id);
         }
@@ -2184,6 +2171,7 @@ public class MainActivity extends AppCompatActivity {
             updateCellChrome();
             showControls();
         });
+        playPauseAllButton.setContentDescription("全部暂停");
         keys.addView(playPauseAllButton);
 
         // 全部重播
@@ -2252,13 +2240,13 @@ public class MainActivity extends AppCompatActivity {
 
         // 手势提示浮层（亮度/音量）。放正中，滑完自己淡出。
         gestureHud = new TextView(this);
-        gestureHud.setTextSize(13);
+        gestureHud.setTextSize(16);
         gestureHud.setTextColor(Color.WHITE);
         gestureHud.setGravity(Gravity.CENTER);
-        gestureHud.setPadding(d(16), d(9), d(16), d(9));
+        gestureHud.setPadding(d(20), d(12), d(20), d(12));
         GradientDrawable hudBg = new GradientDrawable();
-        hudBg.setColor(0xCC000000);
-        hudBg.setCornerRadius(50 * dp);
+        hudBg.setColor(0xD9181C24);
+        hudBg.setCornerRadius(16 * dp);
         gestureHud.setBackground(hudBg);
         gestureHud.setVisibility(View.GONE);
         FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(-2, -2);
@@ -2276,11 +2264,8 @@ public class MainActivity extends AppCompatActivity {
 
     private FrameLayout cellView(Cell c, int index) {
         FrameLayout cell = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.BLACK);
-        bg.setCornerRadius(6 * dp);
-        cell.setBackground(bg);
-        cell.setClipToOutline(true);
+        // 视频墙无缝拼接。高亮通过前景画，不改变 VideoView 的尺寸。
+        cell.setBackgroundColor(Color.BLACK);
 
         c.vv = new VideoView(this);
         c.vv.setLayoutParams(new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -2385,8 +2370,9 @@ public class MainActivity extends AppCompatActivity {
         cell.addView(c.placeholder);
 
         c.error = new TextView(this);
-        c.error.setTextColor(WARN);
-        c.error.setTextSize(11);
+        c.error.setTextColor(PlayerUi.ERROR);
+        c.error.setBackgroundColor(0xD9151820);
+        c.error.setTextSize(14);
         c.error.setPadding(d(8), d(8), d(8), d(8));
         FrameLayout.LayoutParams errLp = new FrameLayout.LayoutParams(-1, -2);
         errLp.gravity = Gravity.CENTER;
@@ -2418,15 +2404,15 @@ public class MainActivity extends AppCompatActivity {
         // 现在只留文字 + 阴影：压在视频上也看得清，而视觉上"像按钮"的只有下面那排操作键。
         c.badge = new TextView(this);
         c.badge.setText(String.valueOf(index + 1));
-        c.badge.setTextColor(ACCENT);
-        c.badge.setTextSize(11);
+        c.badge.setTextColor(PlayerUi.FOCUS);
+        c.badge.setTextSize(13);
         c.badge.getPaint().setFakeBoldText(true);
         c.badge.setPadding(d(3), 0, d(7), 0);
         c.badge.setShadowLayer(5f, 0f, 1f, 0xFF000000);
 
         c.nameLabel = new TextView(this);
-        c.nameLabel.setTextColor(0xE6FFFFFF);
-        c.nameLabel.setTextSize(11);
+        c.nameLabel.setTextColor(PlayerUi.TEXT);
+        c.nameLabel.setTextSize(13);
         c.nameLabel.setSingleLine(true);
         c.nameLabel.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         c.nameLabel.setShadowLayer(5f, 0f, 1f, 0xFF000000);
@@ -2467,29 +2453,67 @@ public class MainActivity extends AppCompatActivity {
         bottomOverlay.addView(c.ctrlStrip);
 
         c.sb = new SeekBar(this);
+        PlayerUi.styleSeekBar(c.sb, index);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(-1, -2);
         sLp.setMargins(d(4), 0, d(4), 0);
         c.sb.setLayoutParams(sLp);
         c.sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (fromUser) mpSeekTo(c, progress);
+                if (fromUser) {
+                    mpSeekTo(c, progress);
+                    int second = progress / 1000;
+                    if (second != c.lastSeekSecond) {
+                        c.lastSeekSecond = second;
+                        String prefix = singleMode() ? "" : "第 " + (fixIdx + 1) + " 路  ";
+                        flashHud(prefix + PlayerUi.time(progress) + " / " + PlayerUi.time(sb.getMax()));
+                    }
+                }
             }
 
             @Override
             public void onStartTrackingTouch(SeekBar sb) {
                 c.userSeeking = true;
+                c.lastSeekSecond = -1;
                 showControls();
+                if (autoHide != null) ui.removeCallbacks(autoHide);
             }
 
             @Override
             public void onStopTrackingTouch(SeekBar sb) {
                 c.userSeeking = false;
+                c.lastSeekSecond = -1;
+                showControls();
             }
         });
         bottomOverlay.addView(c.sb);
         cell.addView(bottomOverlay);
         c.bottomOverlay = bottomOverlay;
+
+        // 仅调整控件排布，不重新挂载 VideoView，避免打断解码。
+        cell.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
+            int width = r - l;
+            if (width <= 0) return;
+            boolean compact = width < d(164);
+            if (compact == c.compactControls) return;
+            c.compactControls = compact;
+            c.ctrlStrip.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            for (int k = 0; k < c.ctrlStrip.getChildCount(); k++) {
+                View child = c.ctrlStrip.getChildAt(k);
+                LinearLayout.LayoutParams params =
+                        (LinearLayout.LayoutParams) child.getLayoutParams();
+                int pad = d(2);
+                params.setMargins(compact ? 0 : pad, compact ? pad : 0,
+                        compact ? 0 : pad, compact ? pad : 0);
+                child.setLayoutParams(params);
+            }
+        });
+        bottomOverlay.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
+            if (playing && singleMode() && gestureCell() == fixIdx
+                    && (b - t != ob - ot)) {
+                view.post(MainActivity.this::layoutSubtitle);
+            }
+        });
 
         // 点选："选中这一格"必须挂在 VideoView 上，因为 VideoView 铺满整格。
         //
@@ -2534,7 +2558,7 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Throwable ignored) {
                 }
             });
-            Item src = fixIdx < picked.size() ? picked.get(fixIdx) : null;
+            MediaItem src = fixIdx < picked.size() ? picked.get(fixIdx) : null;
             String res = src == null || src.videoW <= 0
                     ? "" : ("\n" + src.videoW + "×" + src.videoH);
             String why = is4k(src)
@@ -2719,6 +2743,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void flashHud(String text) {
         if (gestureHud == null) return;
+        gestureHud.animate().cancel();
         gestureHud.setText(text);
         gestureHud.setVisibility(View.VISIBLE);
         gestureHud.setAlpha(1f);
@@ -2750,14 +2775,14 @@ public class MainActivity extends AppCompatActivity {
         if (abA < 0) {
             abA = pos;
             abB = -1;
-            toast("A 点已设：" + mmss(abA) + "（再按一次设 B 点）");
+            toast("A 点已设：" + MediaFormatter.mmss(abA) + "（再按一次设 B 点）");
         } else if (abB < 0) {
             if (pos - abA < 1000) {
                 toast("B 点要离 A 点至少 1 秒");
                 return;
             }
             abB = pos;
-            toast("循环 " + mmss(abA) + " – " + mmss(abB) + "（再按一次清除）");
+            toast("循环 " + MediaFormatter.mmss(abA) + " – " + MediaFormatter.mmss(abB) + "（再按一次清除）");
         } else {
             abA = -1;
             abB = -1;
@@ -2871,7 +2896,7 @@ public class MainActivity extends AppCompatActivity {
         List<long[]> cues = new ArrayList<>();
         List<String> texts = new ArrayList<>();
         try {
-            parseSrt(new BufferedReader(new java.io.StringReader(text)), cues, texts);
+            SubtitleParser.parse(new BufferedReader(new java.io.StringReader(text)), cues, texts);
         } catch (Throwable t) {
             Log.w(TAG, "解析字幕失败", t);
             return false;
@@ -2937,9 +2962,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(d(20), d(4), d(20), d(4));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        scroll.addView(box, new ScrollView.LayoutParams(-1, -2));
         Dialog dlg = new MaterialAlertDialogBuilder(this)
                 .setTitle("字幕")
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton("完成", null)
                 .create();
         fillSubtitleDialog(box, dlg);
@@ -2954,7 +2982,7 @@ public class MainActivity extends AppCompatActivity {
         // 状态说明。加载完字幕之后文字会变，所以留着引用原地改
         final TextView info = new TextView(this);
         info.setTextColor(MUTED);
-        info.setTextSize(12);
+        info.setTextSize(14);
         Runnable syncInfo = () -> info.setText(subCues.isEmpty()
                 ? (hasVideo ? "还没加载字幕。开启后会先找同名的 .srt，找不到再让你手动选。"
                             : "这一格还没有视频")
@@ -3038,7 +3066,7 @@ public class MainActivity extends AppCompatActivity {
 
         final TextView asrInfo = new TextView(this);
         asrInfo.setTextColor(MUTED);
-        asrInfo.setTextSize(11);
+        asrInfo.setTextSize(14);
         final List<AsrModels.Model> asrModels = AsrModels.scan(this);
         Runnable syncAsrInfo = () -> {
             String line;
@@ -3073,7 +3101,7 @@ public class MainActivity extends AppCompatActivity {
             syncAsr();
             syncAsrInfo.run();
             if (i == 0 && asrModels.isEmpty()) {
-                toast("还没有识别模型，先去「设置 → 实时字幕」导入或放好 .bin");
+                toast("还没有识别模型，先去「设置 → 模型与性能」导入或放好 .bin");
             }
         }));
 
@@ -3142,7 +3170,7 @@ public class MainActivity extends AppCompatActivity {
             if (i == Prefs.TR_API
                     && !new Translator(prefs.trBase(), prefs.trKey(),
                     prefs.trModel(), prefs.trTarget()).isConfigured()) {
-                toast("先去「设置 → 实时字幕 → 翻译接口」填端点和密钥");
+                toast("先去「设置 → 字幕翻译 → 翻译接口」填端点和密钥");
             }
             if (i == Prefs.TR_LOCAL && AsrModels.scanMt(MainActivity.this).isEmpty()) {
                 toast("先把 .gguf 放进 " + AsrModels.mtPathForDisplay(MainActivity.this));
@@ -3174,7 +3202,7 @@ public class MainActivity extends AppCompatActivity {
 
         TextView hint = new TextView(this);
         hint.setTextColor(MUTED);
-        hint.setTextSize(11);
+        hint.setTextSize(14);
         hint.setText("中文乱码就换一个编码：简体多为 GB18030，繁体多为 BIG5。");
         hint.setPadding(0, d(8), 0, 0);
         box.addView(hint);
@@ -3241,64 +3269,6 @@ public class MainActivity extends AppCompatActivity {
      * 时间戳按"小时:分:秒,毫秒"解析；允许缺小时（少数工具会省）。容错优先：
      * 解析不出来的行直接跳过，不要因为一条脏数据丢掉整个字幕。
      */
-    private void parseSrt(BufferedReader br, List<long[]> cues, List<String> texts)
-            throws IOException {
-        String line;
-        long[] pending = null;
-        StringBuilder body = new StringBuilder();
-        while ((line = br.readLine()) != null) {
-            String s = line.trim();
-            if (s.isEmpty()) {
-                if (pending != null) {
-                    cues.add(pending);
-                    texts.add(body.toString().trim());
-                }
-                pending = null;
-                body.setLength(0);
-                continue;
-            }
-            if (s.contains("-->")) {
-                String[] parts = s.split("-->");
-                if (parts.length == 2) {
-                    long st = srtTime(parts[0].trim());
-                    long en = srtTime(parts[1].trim());
-                    if (st >= 0 && en > st) pending = new long[]{st, en};
-                }
-                continue;
-            }
-            if (pending == null) continue;      // 序号行，跳过
-            if (body.length() > 0) body.append('\n');
-            // 去掉 SRT 里常见的行内标签 <i> </i> <font ...>
-            body.append(s.replaceAll("<[^>]+>", ""));
-        }
-        if (pending != null) {
-            cues.add(pending);
-            texts.add(body.toString().trim());
-        }
-    }
-
-    /** "00:00:01,000" / "00:01,000" → 毫秒。解析不了返回 -1。 */
-    private static long srtTime(String s) {
-        try {
-            String t = s.replace(',', '.');
-            String[] hms = t.split(":");
-            double h = 0, m = 0, sec;
-            if (hms.length == 3) {
-                h = Double.parseDouble(hms[0]);
-                m = Double.parseDouble(hms[1]);
-                sec = Double.parseDouble(hms[2]);
-            } else if (hms.length == 2) {
-                m = Double.parseDouble(hms[0]);
-                sec = Double.parseDouble(hms[1]);
-            } else {
-                return -1;
-            }
-            return (long) ((h * 3600 + m * 60 + sec) * 1000);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
-
     /**
      * 把字幕摆到**视频画面**的底边附近，而不是屏幕底边。
      *
@@ -3802,7 +3772,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < texts.size(); i++) {
             long[] r = times.get(i);
             sb.append(i + 1).append('\n')
-                    .append(srtTime(r[0])).append(" --> ").append(srtTime(r[1])).append('\n')
+                    .append(SubtitleParser.formatTime(r[0])).append(" --> ").append(SubtitleParser.formatTime(r[1])).append('\n')
                     .append(texts.get(i)).append("\n\n");
         }
         try (java.io.FileWriter w = new java.io.FileWriter(f, false)) {
@@ -3810,14 +3780,6 @@ public class MainActivity extends AppCompatActivity {
         }
         Log.i(TAG, "翻译字幕已写入 " + f.getAbsolutePath() + "（" + texts.size() + " 条）");
         return f;
-    }
-
-    private static String srtTime(long ms) {
-        long h = ms / 3600000;
-        long m = (ms % 3600000) / 60000;
-        long s = (ms % 60000) / 1000;
-        long msec = ms % 1000;
-        return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d,%03d", h, m, s, msec);
     }
 
     private void restoreAsrLabel() {
@@ -3840,14 +3802,14 @@ public class MainActivity extends AppCompatActivity {
         // A-B 三态：未设（暗）/ 只设了 A（半亮）/ 循环中（强调色）
         float alpha = (abA < 0) ? 0.5f : (abB < 0 ? 0.8f : 1f);
         abButton.setAlpha(alpha);
-        abButton.setBackground(tintCircleBg(abB > abA ? ACCENT : OVER_VIDEO_CHIP));
+        abButton.setBackground(tintCircleBg(abB > abA ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
         subtitleButton.setAlpha(subOn ? 1f : 0.5f);
-        subtitleButton.setBackground(tintCircleBg(subOn ? ACCENT : OVER_VIDEO_CHIP));
+        subtitleButton.setBackground(tintCircleBg(subOn ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
         // 音轨键：默认（没手动选过）半亮，选过就点亮
         int gidx = gestureCell();
         boolean picked = gidx >= 0 && gidx < MAX_CELLS && selectedAudioTrack[gidx] >= 0;
         languageButton.setAlpha(picked ? 1f : 0.5f);
-        languageButton.setBackground(tintCircleBg(picked ? ACCENT : OVER_VIDEO_CHIP));
+        languageButton.setBackground(tintCircleBg(picked ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
     }
 
     private GradientDrawable tintCircleBg(int color) {
@@ -3982,8 +3944,12 @@ public class MainActivity extends AppCompatActivity {
 
             lp.columnSpec = GridLayout.spec(col, colSpan, 1f);
             lp.rowSpec = GridLayout.spec(rw, rowSpan, 1f);
-            lp.setMargins(d(1), d(1), d(1), d(1));
-            cells[i].root.setLayoutParams(lp);
+            lp.setMargins(0, 0, 0, 0);
+            Cell cell = cells[i];
+            cell.leftEdge = used && col == 0;
+            cell.rightEdge = used && col + colSpan == cols;
+            cell.bottomEdge = used && rw + rowSpan == rows;
+            cell.root.setLayoutParams(lp);
         }
 
         // ② 收紧到目标计数。此时校验依据的是刚写好的新 spec，
@@ -4007,6 +3973,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void syncQuickButtons() {
         if (audioButton != null) {
+            audioButton.setContentDescription(prefs.audioMode() == Prefs.AUDIO_ALL
+                    ? "当前全部出声，切换到单路音频" : "当前单路音频，切换到全部出声");
             audioButton.setImageResource(prefs.audioMode() == Prefs.AUDIO_ALL
                     ? R.drawable.ic_volume_up : R.drawable.ic_headset);
         }
@@ -4027,7 +3995,7 @@ public class MainActivity extends AppCompatActivity {
             toast("先选至少 1 个视频");
             return;
         }
-        final List<Item> want = new ArrayList<>(picked.subList(0, Math.min(picked.size(), MAX_CELLS)));
+        final List<MediaItem> want = new ArrayList<>(picked.subList(0, Math.min(picked.size(), MAX_CELLS)));
 
         if (!prefs.preflightCheck()) {
             enterPlayMode(want.size());
@@ -4038,7 +4006,7 @@ public class MainActivity extends AppCompatActivity {
         // （Android CDD 最高一档也只保证 3 路 1080p + 3 路 4K），
         // 4 路里混了 4K 很可能有格子起不来 —— 与其让它默默失败，不如先讲清楚。
         pool.execute(() -> {
-            for (Item it : want) {
+            for (MediaItem it : want) {
                 probeMedia(it);
                 // 探测结果只记日志，不再往弹窗里堆 —— 弹窗只留结论性提醒。
                 // 要查细节看格子的信息标签，或设置里的诊断页。
@@ -4100,7 +4068,7 @@ public class MainActivity extends AppCompatActivity {
      * 读一格的显示分辨率（已按旋转角修正）以及平台会给它派哪个解码器。
      * 失败就把字段留成默认值，不影响起播。
      */
-    private void probeMedia(Item it) {
+    private void probeMedia(MediaItem it) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(this, it.uri());
@@ -4198,7 +4166,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 一行式的解码器描述，供预检弹窗与日志用。 */
-    private static String decodeLine(Item it) {
+    private static String decodeLine(MediaItem it) {
         if (it.videoDecoder.isEmpty()) return "解码器未知";
         return shortCodec(it.videoMime)
                 + (isHardwareDecoder(it.videoDecoder) ? " 硬解" : " 软解")
@@ -4207,7 +4175,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 格子上的信息标签：文件名 + 分辨率 + 编码 + 硬解/软解。 */
-    private static String labelOf(Item it) {
+    private static String labelOf(MediaItem it) {
         StringBuilder sb = new StringBuilder(it.name);
         if (it.videoW <= 0) return sb.toString();
         sb.append("   ").append(it.videoW).append('×').append(it.videoH);
@@ -4230,21 +4198,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private static boolean is4k(Item it) {
+    private static boolean is4k(MediaItem it) {
         if (it == null || it.videoW <= 0 || it.videoH <= 0) return false;
         return Math.min(it.videoW, it.videoH) >= 2000;
     }
 
-    private static boolean is2k(Item it) {
+    private static boolean is2k(MediaItem it) {
         if (it == null || it.videoW <= 0 || it.videoH <= 0) return false;
         return !is4k(it) && Math.min(it.videoW, it.videoH) >= 1300;
     }
 
     /** 有 4K 就必须先说明；4 路里有 2 路以上 2K 也值得提醒。 */
-    private static boolean isRisky(List<Item> items) {
+    private static boolean isRisky(List<MediaItem> items) {
         int n4k = 0;
         int n2k = 0;
-        for (Item it : items) {
+        for (MediaItem it : items) {
             if (is4k(it)) n4k++;
             else if (is2k(it)) n2k++;
         }
@@ -4252,11 +4220,11 @@ public class MainActivity extends AppCompatActivity {
         return n2k >= 2 && items.size() >= 4;
     }
 
-    private void confirmRiskyPlayback(List<Item> items) {
+    private void confirmRiskyPlayback(List<MediaItem> items) {
         // 不再逐个列出视频信息 —— 起播前看那一长串文件名/分辨率/解码器没什么用，
         // 只留结论性的文字提醒。要查细节可以看格子上的信息标签或诊断页。
         int n4k = 0;
-        for (Item it : items) {
+        for (MediaItem it : items) {
             if (is4k(it)) n4k++;
         }
 
@@ -4322,7 +4290,7 @@ public class MainActivity extends AppCompatActivity {
         if (alive < 2) return;
         degradeSuggested = true;
 
-        Item bad = cellIndex < picked.size() ? picked.get(cellIndex) : null;
+        MediaItem bad = cellIndex < picked.size() ? picked.get(cellIndex) : null;
         String res = bad == null || bad.videoW <= 0
                 ? "" : "（" + bad.videoW + "×" + bad.videoH + "）";
 
@@ -4356,7 +4324,11 @@ public class MainActivity extends AppCompatActivity {
         subTexts.clear();
         subOn = false;
         if (subLabel != null) subLabel.setVisibility(View.GONE);
-        if (gestureHud != null) gestureHud.setVisibility(View.GONE);
+        ui.removeCallbacks(hideHudTask);
+        if (gestureHud != null) {
+            gestureHud.animate().cancel();
+            gestureHud.setVisibility(View.GONE);
+        }
         // 播放时改的是**本窗口**的亮度，退回选择页要还原，
         // 否则那个"调暗"会一直留在选择页上
         resetWindowBrightness();
@@ -4371,7 +4343,7 @@ public class MainActivity extends AppCompatActivity {
         showFolders();
     }
 
-    private void assign(Cell c, Item it, int index) {
+    private void assign(Cell c, MediaItem it, int index) {
         c.name = it.name;
         c.videoId = it.id;
         c.displayName = it.name;
@@ -4529,7 +4501,7 @@ public class MainActivity extends AppCompatActivity {
         boolean alwaysName = prefs.showName();
         boolean alwaysBadge = prefs.showBadge();
 
-        boolean audioFocusMode = prefs.audioMode() == Prefs.AUDIO_FOCUS;
+
         // 2 列以内每格够宽，四格都露出逐格控制条；1×4 / 1×3 时每格太窄，只给选中格。
         boolean wideEnough = appliedCols <= 2;
 
@@ -4543,16 +4515,22 @@ public class MainActivity extends AppCompatActivity {
             c.badge.setVisibility(controlsVisible || alwaysBadge ? View.VISIBLE : View.GONE);
             c.nameLabel.setVisibility((controlsVisible || alwaysName) && !c.name.isEmpty()
                     ? View.VISIBLE : View.GONE);
-            c.ctrlStrip.setVisibility(controlsVisible && (wideEnough || i == focused)
+            c.ctrlStrip.setVisibility(controlsVisible && hasVideo && (wideEnough || i == focused)
                     ? View.VISIBLE : View.GONE);
             // 「全屏/还原」跟着控制条显隐走（它是个操作，不是信息，不受"信息常显"设置影响）
             c.zoomButton.setVisibility(controlsVisible && hasVideo ? View.VISIBLE : View.GONE);
-            c.zoomButton.setImageResource(zoomed == i
-                    ? R.drawable.ic_fullscreen_exit : R.drawable.ic_fullscreen);
+            boolean zoomIcon = zoomed == i;
+            if (zoomIcon != c.zoomIconActive) {
+                c.zoomIconActive = zoomIcon;
+                c.zoomButton.setImageResource(zoomIcon
+                        ? R.drawable.ic_fullscreen_exit : R.drawable.ic_fullscreen);
+                c.zoomButton.setContentDescription(zoomIcon ? "还原视频墙" : "放大全屏");
+            }
             // 图标表示"点它会做什么"：在播就显示暂停
-            boolean showPause = !paused;
+            boolean showPause = hasVideo && !paused;
             if (showPause != c.toggleShowsPause) {
                 c.toggleShowsPause = showPause;
+                c.toggleButton.setContentDescription(showPause ? "暂停" : "播放");
                 c.toggleButton.setImageResource(showPause
                         ? R.drawable.ic_pause : R.drawable.ic_play);
             }
@@ -4566,18 +4544,12 @@ public class MainActivity extends AppCompatActivity {
             // 之前带上 audioFocusMode 是想"单路音频时始终标出谁在出声"，
             // 结果控件自动隐藏后框还留着 —— 看起来就是个没擦干净的残留。
             // 想看是哪一格出声，点一下唤出控件即可。
-            boolean highlight = playing && i == focused && controlsVisible;
+            boolean highlight = playing && hasVideo && i == focused
+                    && controlsVisible && !singleMode();
             if (highlight != c.highlighted) {
                 c.highlighted = highlight;
-
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(Color.BLACK);
-                bg.setCornerRadius(6 * dp);
-                bg.setStroke(d(highlight ? 2 : 0), ACCENT);
-                c.root.setBackground(bg);
-
-                // 编号没底色了，选中改成变白（配上面那道强调描边，一眼看出是这一格）
-                c.badge.setTextColor(highlight ? Color.WHITE : ACCENT);
+                c.root.setForeground(highlight ? PlayerUi.frame(this, true) : null);
+                c.badge.setTextColor(highlight ? Color.WHITE : PlayerUi.FOCUS);
             }
         }
 
@@ -4590,6 +4562,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (anyPlaying != lastAnyPlaying) {
                 lastAnyPlaying = anyPlaying;
+                playPauseAllButton.setContentDescription(anyPlaying ? "全部暂停" : "全部播放");
                 playPauseAllButton.setImageResource(anyPlaying
                         ? R.drawable.ic_pause : R.drawable.ic_play);
             }
@@ -4629,6 +4602,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showControls() {
         controlsVisible = true;
+        topBar.animate().cancel();
         topBar.setVisibility(View.VISIBLE);
         topBar.animate().alpha(1f).setDuration(150).start();
         updateCellChrome();
@@ -4643,10 +4617,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void hideControlsNow() {
+        for (Cell cell : cells) {
+            if (cell != null && cell.userSeeking) return;
+        }
         controlsVisible = false;
-        ui.removeCallbacks(autoHide);
-        topBar.animate().alpha(0f).setDuration(200)
-                .withEndAction(() -> topBar.setVisibility(View.GONE)).start();
+        if (autoHide != null) ui.removeCallbacks(autoHide);
+        topBar.animate().cancel();
+        topBar.animate().alpha(0f).setDuration(180)
+                .withEndAction(() -> {
+                    if (!controlsVisible) topBar.setVisibility(View.GONE);
+                }).start();
         updateCellChrome();
         layoutSubtitle();          // 控制条收了，字幕可以贴回画面底边
     }
@@ -4657,7 +4637,7 @@ public class MainActivity extends AppCompatActivity {
         if (libraryLoadStarted) return;
         libraryLoadStarted = true;
         pool.execute(() -> {
-            final List<Item> found = new ArrayList<>();
+            final List<MediaItem> found = new ArrayList<>();
             // 树形目录要用到路径。API 29+ 取 RELATIVE_PATH（形如 "DCIM/Camera/"），
             // 更老的版本没有这一列，退回已被弃用的 DATA（绝对路径）。
             final boolean hasRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
@@ -4697,10 +4677,10 @@ public class MainActivity extends AppCompatActivity {
                         long bucket = iBucket >= 0 ? c.getLong(iBucket) : 0L;
                         String bname = iBucketName >= 0 ? c.getString(iBucketName) : null;
                         String raw = (iPath >= 0 && !c.isNull(iPath)) ? c.getString(iPath) : null;
-                        Item item = new Item(
+                        MediaItem item = new MediaItem(
                                 id,
                                 name == null ? "?" : name,
-                                human(size),
+                                MediaFormatter.human(size),
                                 dur,
                                 date,
                                 bucket,
@@ -4715,16 +4695,16 @@ public class MainActivity extends AppCompatActivity {
                 if (c != null) c.close();
             }
 
-            Map<Long, Folder> byId = new LinkedHashMap<>();
-            for (Item it : found) {
-                Folder f = byId.get(it.bucketId);
+            Map<Long, MediaFolder> byId = new LinkedHashMap<>();
+            for (MediaItem it : found) {
+                MediaFolder f = byId.get(it.bucketId);
                 if (f == null) {
-                    f = new Folder(it.bucketId, it.bucketName);
+                    f = new MediaFolder(it.bucketId, it.bucketName);
                     byId.put(it.bucketId, f);
                 }
                 f.items.add(it);
             }
-            final List<Folder> fs = new ArrayList<>(byId.values());
+            final List<MediaFolder> fs = new ArrayList<>(byId.values());
 
             ui.post(() -> {
                 loading = false;
@@ -4765,7 +4745,7 @@ public class MainActivity extends AppCompatActivity {
      * 名称 → A-Z / Z-A；数量 → 最少优先 / 最多优先。
      */
     private void sortFolders() {
-        Comparator<Folder> cmp;
+        Comparator<MediaFolder> cmp;
         if (prefs.folderSort() == Prefs.FOLDER_BY_NAME) {
             cmp = (a, b) -> a.name.compareToIgnoreCase(b.name);
         } else {
@@ -4776,9 +4756,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 一个文件夹里的视频排序。顺序开关的含义同样随依据变。 */
-    private Comparator<Item> itemComparator() {
+    private Comparator<MediaItem> itemComparator() {
         int mode = prefs.videoSort();
-        Comparator<Item> cmp;
+        Comparator<MediaItem> cmp;
         if (mode == Prefs.VIDEO_BY_NAME) {
             cmp = (a, b) -> a.name.compareToIgnoreCase(b.name);
         } else if (mode == Prefs.VIDEO_BY_DURATION) {
@@ -4792,8 +4772,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void sortVideosInFolders() {
-        Comparator<Item> cmp = itemComparator();
-        for (Folder f : folders) {
+        Comparator<MediaItem> cmp = itemComparator();
+        for (MediaFolder f : folders) {
             Collections.sort(f.items, cmp);
         }
     }
@@ -4814,7 +4794,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (NumberFormatException e) {
                 continue;
             }
-            for (Item it : allItems) {
+            for (MediaItem it : allItems) {
                 if (it.id == id && !picked.contains(it)) {
                     picked.add(it);
                     break;
@@ -4827,7 +4807,7 @@ public class MainActivity extends AppCompatActivity {
             // 被排除的文件夹不自动定位到，否则会出现"首页看不见却进去了"的怪状态
             LinkedHashMap<Long, String> hidden = Prefs.parseFolders(prefs.excludedFolders());
             long bucket = picked.get(0).bucketId;
-            for (Folder f : folders) {
+            for (MediaFolder f : folders) {
                 if (hidden.containsKey(f.id)) continue;
                 if (f.id == bucket) {
                     openedFolder = f;
@@ -4839,7 +4819,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void loadThumb(Item it, ImageView target) {
+    private void loadThumb(MediaItem it, ImageView target) {
         Bitmap cached = thumbCache.get(it.id);
         if (cached != null) {
             target.setImageBitmap(cached);
@@ -4855,182 +4835,28 @@ public class MainActivity extends AppCompatActivity {
             final Bitmap f = bmp;
             if (f == null) return;
             ui.post(() -> {
-                if (thumbCache.size() > THUMB_CACHE_LIMIT) thumbCache.clear();
+                if (isFinishing() || isDestroyed()) return;
                 thumbCache.put(it.id, f);
                 target.setImageBitmap(f);
             });
         });
     }
 
-    // --------------------------------------------------------------- 诊断
-
-    /** 供设置页调用。 */
-    static void showDiagnosticsOn(Activity activity) {
-        String text = collectDiagnostics();
-        Log.i(TAG, "----- diagnostics -----\n" + text);
-
-        TextView tv = new TextView(activity);
-        tv.setText(text);
-        tv.setTextSize(12);
-        // 从主题取色 —— 之前写死 Color.WHITE，亮色主题下会白底白字看不见
-        tv.setTextColor(Palette.of(activity).textPrimary);
-        tv.setTypeface(Typeface.MONOSPACE);
-        int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
-        tv.setPadding(pad, pad / 2, pad, pad / 2);
-        ScrollView sv = new ScrollView(activity);
-        sv.addView(tv);
-
-        new MaterialAlertDialogBuilder(activity)
-                .setTitle("设备并发解码能力")
-                .setView(sv)
-                .setPositiveButton("关闭", null)
-                .show();
-    }
-
-    private static String collectDiagnostics() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("Android ").append(Build.VERSION.RELEASE)
-                .append("  (API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("机型  ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
-        sb.append("SoC   ").append(reflectString("SOC_MODEL")).append('\n');
-        sb.append("MPC   ").append(reflectInt("MEDIA_PERFORMANCE_CLASS")).append('\n');
-        sb.append("核心  ").append(Runtime.getRuntime().availableProcessors()).append(" 核\n\n");
-
-        for (String mime : new String[]{"video/avc", "video/hevc", "video/vp9", "video/av01"}) {
-            sb.append(mime).append("   声明上限 ").append(maxInstances(mime)).append('\n');
-            sb.append(codecLines(mime));
-        }
-
-        sb.append("\n声明上限只是参考，真实瓶颈常是内存带宽 ——").append('\n');
-        sb.append("以四路能不能同时起播为准。");
-        return sb.toString();
-    }
-
-    private static String codecLines(String mime) {
-        StringBuilder sb = new StringBuilder();
-        try {
-            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            for (MediaCodecInfo info : list.getCodecInfos()) {
-                if (info.isEncoder()) continue;
-                try {
-                    int inst = info.getCapabilitiesForType(mime).getMaxSupportedInstances();
-                    String n = info.getName();
-                    boolean hw = !(n.startsWith("OMX.google") || n.startsWith("c2.android"));
-                    sb.append("   ").append(hw ? "[HW] " : "[SW] ").append(n)
-                            .append("  max=").append(inst).append('\n');
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return sb.toString();
-    }
-
-    private static int maxInstances(String mime) {
-        int best = 0;
-        try {
-            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            for (MediaCodecInfo info : list.getCodecInfos()) {
-                if (info.isEncoder()) continue;
-                try {
-                    best = Math.max(best, info.getCapabilitiesForType(mime).getMaxSupportedInstances());
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return best;
-    }
-
-    private static int reflectInt(String field) {
-        try {
-            Field f = Build.VERSION.class.getField(field);
-            return f.getInt(null);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
-
-    private static String reflectString(String field) {
-        try {
-            Field f = Build.class.getField(field);
-            Object v = f.get(null);
-            return v == null ? "unknown" : v.toString();
-        } catch (Throwable t) {
-            return "unknown";
-        }
-    }
-
     // --------------------------------------------------------------- 小件
 
     private void card(View v) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(12 * dp);
-        bg.setStroke(d(1), STROKE);
-        v.setBackground(bg);
+        v.setBackground(WallUi.surface(this, CARD, WallUi.CARD_RADIUS));
     }
 
-    /** 选择页顶栏的图标键：中性胶囊底色（不压视频，跟着主题走）。 */
-    private ImageView pillIcon(int drawableRes, View.OnClickListener l) {
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(drawableRes);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setPadding(d(8), d(8), d(8), d(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CHIP);
-        bg.setCornerRadius(50 * dp);
-        iv.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(d(34), d(34));
-        lp.setMargins(d(6), 0, 0, 0);
-        iv.setLayoutParams(lp);
-        iv.setOnClickListener(l);
-        return iv;
+    /** 播放页顶栏与逐格按钮统一由 PlayerUi 管理。 */
+    private ImageView pillIconFlat(int drawableRes, View.OnClickListener listener) {
+        return PlayerUi.button(this, drawableRes,
+                PlayerUi.actionLabel(drawableRes), false, listener);
     }
 
-    /**
-     * 逐格控制条上的文字键。
-     *
-     * 尺寸压得比别处小：2×2 在 360dp 竖屏下每格只有约 178dp 宽，
-     * 而这一排要放下 4 个键（−10 / ▶‖ / +10 / 全屏），每个连同间距不能超过 44dp。
-     */
-    /** 播放页顶栏的图标键。压视频上，所以用半透明白底（不跟主题走）。 */
-    private ImageView pillIconFlat(int drawableRes, View.OnClickListener l) {
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(drawableRes);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setPadding(d(9), d(9), d(9), d(9));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(OVER_VIDEO_CHIP);
-        bg.setCornerRadius(50 * dp);
-        iv.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(d(38), d(38));
-        lp.setMargins(d(3), 0, d(3), 0);
-        iv.setLayoutParams(lp);
-        iv.setOnClickListener(l);
-        return iv;
-    }
-
-    /**
-     * 逐格控制条上的图标键。
-     *
-     * 尺寸压得小：2×2 在 360dp 竖屏下每格只有约 178dp 宽，这一排要放 4 个键，
-     * 每个连同间距不能超过 44dp。压视频上，所以用深色半透明底、不跟主题走。
-     */
-    private ImageView miniIconButton(int drawableRes, View.OnClickListener l) {
-        ImageView iv = new ImageView(this);
-        iv.setImageResource(drawableRes);
-        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setPadding(d(8), d(8), d(8), d(8));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(OVER_VIDEO_BTN);
-        bg.setCornerRadius(50 * dp);
-        iv.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(d(36), d(36));
-        lp.setMargins(d(2), 0, d(2), 0);
-        iv.setLayoutParams(lp);
-        iv.setOnClickListener(l);
-        return iv;
+    private ImageView miniIconButton(int drawableRes, View.OnClickListener listener) {
+        return PlayerUi.button(this, drawableRes,
+                PlayerUi.actionLabel(drawableRes), true, listener);
     }
 
     private TextView hint(String s) {
@@ -5051,14 +4877,4 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
-    private static String human(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1048576) return (bytes / 1024) + " KB";
-        return String.format("%.1f MB", bytes / 1048576.0);
-    }
-
-    private static String mmss(long ms) {
-        long s = ms / 1000;
-        return String.format("%02d:%02d", s / 60, s % 60);
-    }
 }

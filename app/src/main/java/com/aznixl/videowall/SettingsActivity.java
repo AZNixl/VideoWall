@@ -66,6 +66,7 @@ public class SettingsActivity extends AppCompatActivity {
     private float dp;
     private Prefs prefs;
     private LinearLayout container;
+    private LinearLayout currentGroup;
     private int insetTop;
     private int insetBottom;
 
@@ -142,7 +143,7 @@ public class SettingsActivity extends AppCompatActivity {
                 insetBottom = Math.max(insetBottom, b);
                 v.setPadding(0, insetTop, 0, 0);
                 if (container != null) {
-                    container.setPadding(d(10), d(8), d(10), insetBottom + d(16));
+                    container.setPadding(d(16), 0, d(16), insetBottom + d(24));
                 }
             }
             return insets;
@@ -151,28 +152,18 @@ public class SettingsActivity extends AppCompatActivity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(d(12), d(10), d(14), d(10));
+        top.setPadding(d(4), d(8), d(16), d(8));
 
-        TextView back = new TextView(this);
-        back.setText("‹  返回");
-        back.setTextColor(TEXT_PRIMARY);
-        back.setTextSize(14);
-        back.setPadding(d(6), d(6), d(16), d(6));
-        back.setOnClickListener(v -> finish());
-        top.addView(back);
-
-        TextView title = new TextView(this);
-        title.setText("设置");
-        title.setTextColor(TEXT_PRIMARY);
-        title.setTextSize(18);
-        title.getPaint().setFakeBoldText(true);
+        top.addView(WallUi.icon(this, R.drawable.ic_back,
+                TEXT_PRIMARY, "返回", v -> finish()));
+        TextView title = WallUi.title(this, "设置", TEXT_PRIMARY);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         col.addView(top);
 
         ScrollView sv = new ScrollView(this);
         container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(d(10), d(8), d(10), d(24));
+        container.setPadding(d(16), 0, d(16), d(24));
         sv.addView(container);
         col.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -196,7 +187,7 @@ public class SettingsActivity extends AppCompatActivity {
     private void buildItems() {
         section("外观");
 
-        choice("主题", "暗色是原来的样子；亮色更适合白天和强光下",
+        choice("主题", "选择应用的外观，播放控制层始终使用深色",
                 new String[]{"跟随系统", "亮色", "暗色"},
                 prefs.themeMode(),
                 v -> {
@@ -218,7 +209,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchItem("不足 4 个时自动铺满", "只选了 1～3 个时按数量撑满屏幕，不留黑格",
                 prefs.fillScreen(), prefs::setFillScreen);
 
-        switchItem("起播前检查分辨率", "有 4K / 多路 2K 时先提醒 —— 4K 的并发解码实例是硬件硬限制",
+        switchItem("起播前检查分辨率", "播放 4K 或多路 2K 视频前提示解码性能风险",
                 prefs.preflightCheck(), prefs::setPreflightCheck);
 
         switchItem("播放时一直显示进度条", "关掉则只在唤出控制条时显示",
@@ -244,35 +235,34 @@ public class SettingsActivity extends AppCompatActivity {
 
         section("播放行为");
 
-        choice("开始播放时", "「继续播放」会记住每路看到哪儿，下次接着放",
+        choice("开始播放时", "可为每个视频单独记忆播放位置",
                 new String[]{"从头播放", "继续播放"},
                 prefs.startMode(),
                 prefs::setStartMode);
 
-        action("清除已记住的播放进度", "清掉之后，所有视频都会从头开始播放",
+        action("清除已记住的播放进度", "清除所有视频的播放位置记录",
                 () -> {
                     prefs.setResumePositions("");
                     toast("已清除记下的播放进度");
                     rebuildItems();
                 });
 
-        switchItem("开始播放时自动起播", null,
+        switchItem("自动播放", null,
                 prefs.autoPlay(), prefs::setAutoPlay);
 
-        switchItem("单个视频循环播放", "每格播完自动从头再来，适合做监看墙",
+        switchItem("单个视频循环播放", "每路视频结束后独立重新播放",
                 prefs.loopEach(), prefs::setLoopEach);
 
         switchItem("播放中保持屏幕常亮", null,
                 prefs.keepScreenOn(), prefs::setKeepScreenOn);
 
-        switchItem("记住上次选的视频", "下次进入时自动回填上次那 4 个",
+        switchItem("记住上次选的视频", "下次打开时恢复上一次的视频选择",
                 prefs.rememberPick(), prefs::setRememberPick);
 
-        section("实时字幕（语音识别）");
+        section("语音识别");
 
         switchItem("启用实时字幕",
-                "只在单视频播放时生效：用 Whisper 在你手机上离线识别音轨，边看边出字幕。"
-                        + "四路同时播放时不可用（手机跑不动四路识别）",
+                "使用 Whisper 在设备上离线识别音频，仅单视频模式可用",
                 prefs.asrEnabled(), v -> {
                     prefs.setAsrEnabled(v);
                     toast(v ? "已启用 —— 单独播一个视频时会自动出字幕" : "已关闭实时字幕");
@@ -281,8 +271,7 @@ public class SettingsActivity extends AppCompatActivity {
         List<AsrModels.Model> models = AsrModels.scan(this);
         if (models.isEmpty()) {
             row("还没有识别模型",
-                    "用文件管理器把 .bin 丢进 " + AsrModels.pathForDisplay(this)
-                            + " 就能被认出来；也可以点下面的「导入模型文件」");
+                    "请导入 .bin 模型，或放入 " + AsrModels.pathForDisplay(this));
         } else {
             final String[] names = new String[models.size()];
             int sel = 0;
@@ -292,7 +281,7 @@ public class SettingsActivity extends AppCompatActivity {
                 if (m.name.equals(prefs.asrModel())) sel = i;
             }
             final List<AsrModels.Model> list = models;
-            choice("识别模型", "手机上 Tiny / Base 才跟得上实时；Small 以上建议只当离线转写用",
+            choice("识别模型", "实时识别推荐 Tiny 或 Base，较大模型需要更多计算资源",
                     names, sel, i -> {
                         prefs.setAsrModel(list.get(i).name);
                         // 换模型要把缓存的上下文放掉，否则内存里会压着两套权重
@@ -300,15 +289,15 @@ public class SettingsActivity extends AppCompatActivity {
                     });
         }
 
-        choice("识别语言", "「自动」让 Whisper 自己判断，一般够用；知道语言时指定会更准",
+        choice("识别语言", "自动检测音频语言，也可以手动指定",
                 AsrModels.LANG_NAMES, asrLangIndex(), i -> {
                     prefs.setAsrLanguage(AsrModels.LANGS[i]);
                     AsrWorker.releaseAll();
                 });
 
-        choice("字幕翻译",
-                "「英文」用 Whisper 自带翻译，离线但只能出英文；"
-                        + "「中文」两条路：在线接口（质量好、要联网）或本地模型（完全离线、但慢）",
+        section("字幕翻译");
+        choice("翻译方式",
+                "英文使用离线识别引擎，中文支持在线接口或本地模型",
                 new String[]{"不翻译（原文）", "英文（离线，Whisper 内置）",
                         "中文（在线接口）", "中文（本地模型）"},
                 prefs.asrTranslateMode(),
@@ -317,82 +306,90 @@ public class SettingsActivity extends AppCompatActivity {
                     rebuildItems();
                 });
 
-        // ---- 在线接口
-        textInput("翻译接口地址", "OpenAI 兼容的 base URL，例如 https://api.deepseek.com/v1",
-                prefs.trBase(), v -> {
-                    prefs.setTrBase(v);
-                    rebuildItems();
-                });
-
-        textInput("翻译接口密钥", "只存在本应用的私有偏好里，只用于这条请求",
-                prefs.trKey(), v -> {
-                    prefs.setTrKey(v);
-                    rebuildItems();
-                });
-
-        textInput("翻译接口模型名", "填端点要求的模型标识，例如 deepseek-chat / qwen-plus",
-                prefs.trModel(), v -> {
-                    prefs.setTrModel(v.trim());
-                    rebuildItems();
-                });
-
-        // ---- 本地模型
-        List<AsrModels.Model> mtModels = AsrModels.scanMt(this);
-        if (mtModels.isEmpty()) {
-            row("还没有本地翻译模型",
-                    "把 .gguf 放进 " + AsrModels.mtPathForDisplay(this) + "（文件管理器能直接进）");
-        } else {
-            final String[] names = new String[mtModels.size()];
-            int sel = 0;
-            for (int i = 0; i < mtModels.size(); i++) {
-                AsrModels.Model m = mtModels.get(i);
-                names[i] = m.name + "（" + m.sizeText() + "）";
-                if (m.name.equals(prefs.mtModel())) sel = i;
-            }
-            final List<AsrModels.Model> list = mtModels;
-            choice("本地翻译模型", "7B 的 Q4_K_M 约 4.6GB，手机上翻一句 2–5 秒",
-                    names, sel, i -> {
-                        prefs.setMtModel(list.get(i).name);
+        int translation = prefs.asrTranslateMode();
+        if (translation == Prefs.TR_API) {
+            row("隐私提示", "在线翻译会将字幕文本发送至你配置的服务，请确认服务可信。");
+            // ---- 在线接口
+            textInput("翻译接口地址", "OpenAI 兼容的 base URL，例如 https://api.deepseek.com/v1",
+                    prefs.trBase(), v -> {
+                        prefs.setTrBase(v);
                         rebuildItems();
                     });
+
+            textInput("翻译接口密钥", "保存在应用私有偏好中，用于调用翻译接口",
+                    prefs.trKey(), v -> {
+                        prefs.setTrKey(v);
+                        rebuildItems();
+                    });
+
+            textInput("翻译接口模型名", "填端点要求的模型标识，例如 deepseek-chat / qwen-plus",
+                    prefs.trModel(), v -> {
+                        prefs.setTrModel(v.trim());
+                        rebuildItems();
+                    });
+
+        } else if (translation == Prefs.TR_LOCAL) {
+            // ---- 本地模型
+            List<AsrModels.Model> mtModels = AsrModels.scanMt(this);
+            if (mtModels.isEmpty()) {
+                row("还没有本地翻译模型",
+                        "把 .gguf 放进 " + AsrModels.mtPathForDisplay(this) + "（文件管理器能直接进）");
+            } else {
+                final String[] names = new String[mtModels.size()];
+                int sel = 0;
+                for (int i = 0; i < mtModels.size(); i++) {
+                    AsrModels.Model m = mtModels.get(i);
+                    names[i] = m.name + "（" + m.sizeText() + "）";
+                    if (m.name.equals(prefs.mtModel())) sel = i;
+                }
+                final List<AsrModels.Model> list = mtModels;
+                choice("本地翻译模型", "较大模型需要更多内存和计算时间",
+                        names, sel, i -> {
+                            prefs.setMtModel(list.get(i).name);
+                            rebuildItems();
+                        });
+            }
+
+            choice("本地翻译线程数", "增加线程可能影响视频播放流畅度",
+                    ASR_THREADS, asrThreadIndex2(), i -> prefs.setMtThreads(Integer.parseInt(ASR_THREADS[i])));
+
+            action("复制翻译模型目录路径", AsrModels.mtPathForDisplay(this),
+                    () -> copyToClipboard(AsrModels.mtPathForDisplay(this)));
+
         }
 
-        choice("本地翻译线程数", "4 是稳妥值；调高会跟视频解码抢核",
-                ASR_THREADS, asrThreadIndex2(), i -> prefs.setMtThreads(Integer.parseInt(ASR_THREADS[i])));
+        if (translation == Prefs.TR_API || translation == Prefs.TR_LOCAL) {
+            switchItem("实时字幕也做翻译",
+                    "关闭时仅在生成翻译字幕时使用，开启后可能增加延迟",
+                    prefs.mtRealtime(), prefs::setMtRealtime);
 
-        switchItem("实时字幕也做翻译",
-                "关掉时翻译只用于「生成翻译字幕」这个批处理；"
-                        + "打开后实时字幕也会翻 —— 本地模型很慢，靠识别领先 60 秒硬扛",
-                prefs.mtRealtime(), prefs::setMtRealtime);
-
-        action("复制翻译模型目录路径", AsrModels.mtPathForDisplay(this),
-                () -> copyToClipboard(AsrModels.mtPathForDisplay(this)));
-
-        row("隐私提示",
-                "「中文（在线）」会把字幕文本发到上面那个接口；"
-                        + "「中文（本地）」和「英文（离线）」全程不出设备");
-
-        section("推荐本地翻译模型（点一下打开下载页）");
-        for (AsrModels.RecMt rec : AsrModels.RECOMMENDED_MT) {
-            LinearLayout r = row(rec.label, rec.size + " · " + rec.note);
-            TextView arrow = new TextView(this);
-            arrow.setText("  ›");
-            arrow.setTextColor(MUTED);
-            arrow.setTextSize(15);
-            r.addView(arrow);
-            r.setOnClickListener(v -> openUrl(rec.url));
         }
 
-        choice("推理线程数", "4 是稳妥值。调高收益递减，还会跟视频解码抢大核",
+        if (translation == Prefs.TR_LOCAL) {
+            section("推荐翻译模型");
+            for (AsrModels.RecMt rec : AsrModels.RECOMMENDED_MT) {
+                LinearLayout r = row(rec.label, rec.size + " · " + rec.note);
+                TextView arrow = new TextView(this);
+                arrow.setText("  ›");
+                arrow.setTextColor(MUTED);
+                arrow.setTextSize(15);
+                r.addView(arrow);
+                r.setOnClickListener(v -> openUrl(rec.url));
+            }
+
+        }
+
+        section("模型与性能");
+        choice("推理线程数", "适当减少线程可降低处理器负载",
                 ASR_THREADS, asrThreadIndex(), i -> prefs.setAsrThreads(Integer.parseInt(ASR_THREADS[i])));
 
-        action("导入模型文件", "挑 .bin / .gguf 文件，应用会把它拷进自己的模型目录",
+        action("导入模型文件", "支持导入 .bin 识别模型及 .gguf 翻译模型",
                 this::pickModelFiles);
 
         action("复制模型目录路径", AsrModels.rootDir(this).getAbsolutePath(),
                 () -> copyToClipboard(AsrModels.rootDir(this).getAbsolutePath()));
 
-        section("推荐模型（点一下打开下载页）");
+        section("推荐识别模型");
         for (AsrModels.Rec rec : AsrModels.RECOMMENDED) {
             LinearLayout r = row(rec.label, rec.size + " · " + rec.note);
             TextView arrow = new TextView(this);
@@ -416,7 +413,7 @@ public class SettingsActivity extends AppCompatActivity {
                 prefs::setFolderSort);
 
         choice("视频排序", null,
-                new String[]{"按修改时间", "按名称", "按时长"},
+                new String[]{"按修改时间", "按名称", "按时长", "按大小"},
                 prefs.videoSort(),
                 prefs::setVideoSort);
 
@@ -438,7 +435,7 @@ public class SettingsActivity extends AppCompatActivity {
         });
 
         action("设备并发解码能力", "看 MPC / 各 codec 的并发实例上限",
-                () -> MainActivity.showDiagnosticsOn(this));
+                () -> DeviceDiagnostics.showDiagnosticsOn(this));
     }
 
     private void openProjectPage() {
@@ -458,10 +455,10 @@ public class SettingsActivity extends AppCompatActivity {
                                 + "项目　　" + PROJECT_URL_SHORT + "\n"
                                 + "包名　　" + getPackageName() + "\n"
                                 + "版本　　" + versionLine() + "\n"
-                                + "构建　　单 Activity + Java；第三方依赖只有 Material Components\n"
+                                + "构建　　Java 17 · Material 3\n"
                                 + "平台　　minSdk 24 / targetSdk 36\n\n"
-                                + "只为本地文件设计：不联网、不申请网络权限、不采集任何数据，\n"
-                                + "所有处理都在本机完成。\n\n"
+                                + "本地视频播放和离线语音识别在设备上完成。\n"
+                                + "开启在线翻译后，字幕文本会发送至你配置的服务。\n\n"
                                 + "之所以做成「多路同屏」而不是普通播放器，是因为手机的并发解码能力"
                                 + "有硬件上限 —— 设置里那个「设备并发解码能力」就是给我们看这个上限的。")
                 .setPositiveButton("关闭", null)
@@ -473,12 +470,12 @@ public class SettingsActivity extends AppCompatActivity {
                 .setTitle("开源许可与致谢")
                 .setMessage(
                         "【第三方依赖】\n"
-                                + "本应用只依赖一个第三方库：\n\n"
+                                + "应用使用的主要组件：\n\n"
                                 + "· Material Components for Android\n"
                                 + "　com.google.android.material:material 1.14.0\n"
                                 + "　Apache License 2.0 —— 提供 Material 3 主题、组件样式、\n"
                                 + "　点击涟漪反馈，以及明暗两套配色（DayNight）的切换能力。\n\n"
-                                + "其余全部使用 Android 平台 API 与 Java 标准库：\n"
+                                + "· AndroidX SwipeRefreshLayout 1.1.0（Apache 2.0）\n· whisper.cpp（本地语音识别）\n· llama.cpp（本地翻译）\n\n平台组件：\n"
                                 + "· 视频解码与渲染　android.media.MediaPlayer / android.widget.VideoView\n"
                                 + "· 媒体库读取　　　android.provider.MediaStore\n"
                                 + "· 偏好存储　　　　android.content.SharedPreferences\n"
@@ -530,7 +527,7 @@ public class SettingsActivity extends AppCompatActivity {
         TextView value = new TextView(this);
         value.setText(n > 0 ? String.valueOf(n) : "");
         value.setTextColor(VALUE);
-        value.setTextSize(13);
+        value.setTextSize(14);
         r.addView(value);
 
         TextView arrow = new TextView(this);
@@ -624,6 +621,7 @@ public class SettingsActivity extends AppCompatActivity {
     /** 保存后重建整个列表，让条目的摘要（已隐藏 N 个）立刻同步。 */
     private void rebuildItems() {
         container.removeAllViews();
+        currentGroup = null;
         buildItems();
     }
 
@@ -642,49 +640,62 @@ public class SettingsActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------- 条目控件
 
+    /** 每个设置组只绘制一次背景，条目之间使用内缩分隔线。 */
     private void section(String text) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextColor(SECTION);
-        t.setTextSize(12);
-        t.getPaint().setFakeBoldText(true);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(d(6), d(18), d(6), d(6));
-        t.setLayoutParams(lp);
-        container.addView(t);
+        TextView heading = new TextView(this);
+        heading.setText(text);
+        heading.setTextSize(15);
+        heading.setTextColor(SECTION);
+        heading.setTypeface(android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        heading.setPadding(d(6), d(20), d(6), d(9));
+        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
+        container.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+
+        currentGroup = new LinearLayout(this);
+        currentGroup.setOrientation(LinearLayout.VERTICAL);
+        currentGroup.setBackground(WallUi.surface(this, CARD, WallUi.CARD_RADIUS));
+        currentGroup.setClipToOutline(true);
+        container.addView(currentGroup, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private LinearLayout row(String title, String desc) {
+        if (currentGroup == null) section("设置");
+        if (currentGroup.getChildCount() > 0) {
+            View divider = new View(this);
+            divider.setBackgroundColor(STROKE);
+            LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(
+                    -1, Math.max(1, d(0.5f)));
+            line.setMargins(d(16), 0, d(16), 0);
+            currentGroup.addView(divider, line);
+        }
+
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(d(14), d(13), d(14), d(13));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(CARD);
-        bg.setCornerRadius(12 * dp);
-        bg.setStroke(d(1), STROKE);
-        r.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(0, d(3), 0, d(3));
-        r.setLayoutParams(lp);
+        r.setMinimumHeight(d(58));
+        r.setPadding(d(16), d(14), d(16), d(14));
+        r.setBackground(WallUi.ripple(this, Color.TRANSPARENT, 0, VALUE));
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, 0, d(10), 0);
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextColor(TEXT_PRIMARY);
-        t.setTextSize(14);
+        t.setTextSize(WallUi.BODY);
         col.addView(t);
         if (desc != null && !desc.isEmpty()) {
-            TextView dsc = new TextView(this);
-            dsc.setText(desc);
-            dsc.setTextColor(MUTED);
-            dsc.setTextSize(11);
-            dsc.setPadding(0, d(3), 0, 0);
-            col.addView(dsc);
+            TextView detail = new TextView(this);
+            detail.setText(desc);
+            detail.setTextColor(MUTED);
+            detail.setTextSize(WallUi.CAPTION);
+            detail.setLineSpacing(d(2), 1f);
+            detail.setPadding(0, d(5), 0, 0);
+            col.addView(detail);
         }
         r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
-        container.addView(r);
+        currentGroup.addView(r, new LinearLayout.LayoutParams(-1, -2));
         return r;
     }
 
@@ -819,11 +830,14 @@ public class SettingsActivity extends AppCompatActivity {
         LinearLayout r = row(title, desc);
         TextView v = new TextView(this);
         v.setTextColor(VALUE);
-        v.setTextSize(13);
+        v.setTextSize(14);
         v.setMaxLines(1);
         v.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        v.setText(value == null || value.isEmpty() ? "未设置" : value);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2);
+        boolean sensitive = "翻译接口密钥".equals(title);
+        v.setText(value == null || value.isEmpty() ? "未设置"
+                : sensitive ? "••••••••" : value);
+        v.setMaxWidth(d(120));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         r.addView(v, lp);
 
         TextView arrow = new TextView(this);
@@ -834,9 +848,16 @@ public class SettingsActivity extends AppCompatActivity {
 
         r.setOnClickListener(view -> {
             android.widget.EditText input = new android.widget.EditText(this);
+            if (sensitive) {
+                input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+                }
+            }
             input.setText(value == null ? "" : value);
             input.setSelectAllOnFocus(true);
-            input.setTextSize(14);
+            input.setTextSize(16);
             int pad = d(16);
             input.setPadding(pad, pad, pad, pad);
 
@@ -866,8 +887,12 @@ public class SettingsActivity extends AppCompatActivity {
         LinearLayout r = row(title, desc);
         TextView value = new TextView(this);
         value.setTextColor(VALUE);
-        value.setTextSize(13);
-        value.setText(options[Math.max(0, Math.min(index, options.length - 1))]);
+        value.setTextSize(14);
+        value.setMaxWidth(d(120));
+        value.setMaxLines(2);
+        value.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        final int[] selected = {Math.max(0, Math.min(index, options.length - 1))};
+        value.setText(options[selected[0]]);
         r.addView(value);
 
         TextView arrow = new TextView(this);
@@ -878,10 +903,11 @@ public class SettingsActivity extends AppCompatActivity {
 
         r.setOnClickListener(view -> new MaterialAlertDialogBuilder(this)
                 .setTitle(title)
-                .setSingleChoiceItems(options, index, (dialog, which) -> {
-                    onChange.apply(which);
+                .setSingleChoiceItems(options, selected[0], (dialog, which) -> {
+                    selected[0] = which;
                     value.setText(options[which]);
                     dialog.dismiss();
+                    onChange.apply(which);
                 })
                 .setNegativeButton("取消", null)
                 .show());

@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  暗色主题。
-  这份里的颜色取的是之前写死在代码里的那套，所以"暗色"看起来和旧版一致。
--->
+<!-- VideoWall 深色主题 -->
 <resources xmlns:tools="http://schemas.android.com/tools">
 
     <style name="Theme.VideoWall" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/vw_accent_dark</item>
-        <item name="colorOnPrimary">@color/vw_on_accent</item>
+        <item name="colorOnPrimary">@color/vw_on_accent_dark</item>
         <item name="colorPrimaryContainer">@color/vw_accent_container_dark</item>
         <item name="colorOnPrimaryContainer">@color/vw_accent_dark</item>
         <item name="colorSurface">@color/vw_card_dark</item>
@@ -34,6 +31,7 @@
         <item name="vwAccent">@color/vw_accent_dark</item>
         <item name="vwWarn">@color/vw_warn_dark</item>
         <item name="vwSection">@color/vw_section_dark</item>
+        <item name="vwOnAccent">@color/vw_on_accent_dark</item>
     </style>
 
 </resources>

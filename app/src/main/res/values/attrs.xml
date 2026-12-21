@@ -30,4 +30,5 @@
     <attr name="vwWarn" format="color" />
     <!-- 分组标题 -->
     <attr name="vwSection" format="color" />
+    <attr name="vwOnAccent" format="color" />
 </resources>

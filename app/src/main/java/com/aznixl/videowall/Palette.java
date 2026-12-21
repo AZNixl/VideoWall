@@ -24,6 +24,7 @@ public final class Palette {
     public final int textSecondary;
     public final int textTertiary;
     public final int accent;
+    public final int onAccent;
     public final int warn;
     public final int section;
 
@@ -37,6 +38,7 @@ public final class Palette {
         textSecondary = attr(ctx, R.attr.vwTextSecondary);
         textTertiary = attr(ctx, R.attr.vwTextTertiary);
         accent = attr(ctx, R.attr.vwAccent);
+        onAccent = attr(ctx, R.attr.vwOnAccent);
         warn = attr(ctx, R.attr.vwWarn);
         section = attr(ctx, R.attr.vwSection);
     }
