@@ -309,7 +309,7 @@ public class MainActivity extends AppCompatActivity {
         boolean leftEdge;
         boolean rightEdge;
         boolean bottomEdge;
-        boolean compactControls;
+        int controlSizeMode = -1;
         boolean zoomIconActive;
         int lastSeekSecond = -1;
         /** 这一格已被作废（reset 过或已解码失败）。迟到的 onPrepared 一律不再当作有效事件。 */
@@ -737,8 +737,15 @@ public class MainActivity extends AppCompatActivity {
             if (c.sb.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams sp =
                         (ViewGroup.MarginLayoutParams) c.sb.getLayoutParams();
-                int sl = d(4) + (leftEdge ? insetGestureLeft : 0);
-                int sr = d(4) + (rightEdge ? insetGestureRight : 0);
+                // 两列共用同一安全距离，扣除 SeekBar 本身已有的轨道留白。
+                int gesture = (leftEdge || rightEdge)
+                        ? Math.max(insetGestureLeft, insetGestureRight) : 0;
+                int padding = Math.min(c.sb.getPaddingLeft(), c.sb.getPaddingRight());
+                int sl = d(4) + Math.max(0, gesture - padding);
+                int width = c.root.getWidth();
+                // 极窄的多列布局也要留出可拖动的轨道。
+                if (width > 0) sl = Math.min(sl, Math.max(0, (width - d(48)) / 2 - padding));
+                int sr = sl;
                 if (sp.leftMargin != sl || sp.rightMargin != sr) {
                     sp.leftMargin = sl;
                     sp.rightMargin = sr;
@@ -2494,19 +2501,8 @@ public class MainActivity extends AppCompatActivity {
         cell.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
             int width = r - l;
             if (width <= 0) return;
-            boolean compact = width < d(164);
-            if (compact == c.compactControls) return;
-            c.compactControls = compact;
-            c.ctrlStrip.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-            for (int k = 0; k < c.ctrlStrip.getChildCount(); k++) {
-                View child = c.ctrlStrip.getChildAt(k);
-                LinearLayout.LayoutParams params =
-                        (LinearLayout.LayoutParams) child.getLayoutParams();
-                int pad = d(2);
-                params.setMargins(compact ? 0 : pad, compact ? pad : 0,
-                        compact ? 0 : pad, compact ? pad : 0);
-                child.setLayoutParams(params);
-            }
+            updateCellControls(c, width);
+            if (width != or - ol) applyCellChromeInsets();
         });
         bottomOverlay.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
             if (playing && singleMode() && gestureCell() == fixIdx
@@ -3958,11 +3954,45 @@ public class MainActivity extends AppCompatActivity {
         grid.setRowCount(rows);
         appliedCols = cols;
         appliedRows = rows;
+        for (Cell c : cells) {
+            if (c != null && c.root.getVisibility() == View.VISIBLE)
+                updateCellControls(c, c.root.getWidth());
+        }
 
         grid.requestLayout();
         // 排布一变，"哪几格在最下排"就变了，控件抬升量得跟着重算
         applyCellChromeInsets();
         syncQuickButtons();
+    }
+
+    /** 依据实际网格切换尺寸；不替换播放器、进度条或事件监听器。 */
+    private void updateCellControls(Cell c, int width) {
+        if (width <= 0 || c.ctrlStrip == null || c.sb == null) return;
+        boolean compact = width < d(164);
+        boolean large = appliedCols == 1 && appliedRows == 1 && width >= d(272);
+        int mode = large ? 2 : compact ? 1 : 0;
+        if (mode == c.controlSizeMode) return;
+        c.controlSizeMode = mode;
+        c.ctrlStrip.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        c.ctrlStrip.setPadding(0, large ? d(6) : 0, 0, d(large ? 6 : 2));
+        c.badge.setTextSize(large ? 16 : 13);
+        c.nameLabel.setTextSize(large ? 16 : 13);
+        for (int k = 0; k < c.ctrlStrip.getChildCount(); k++) {
+            View child = c.ctrlStrip.getChildAt(k);
+            boolean primary = child == c.toggleButton;
+            int size = d(large ? (primary ? 60 : 52) : 36);
+            int pad = d(large ? (primary ? 15 : 13) : 8);
+            int gap = d(large ? 6 : 2);
+            child.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) child.getLayoutParams();
+            lp.width = lp.height = size;
+            lp.setMargins(compact ? 0 : gap, compact ? gap : 0,
+                    compact ? 0 : gap, compact ? gap : 0);
+            child.setLayoutParams(lp);
+        }
+        ViewGroup.LayoutParams bar = c.sb.getLayoutParams();
+        bar.height = d(large ? 44 : 28);
+        c.sb.setLayoutParams(bar);
     }
 
     /** 屏幕是否偏宽 —— 只用来决定「铺满时 2 路是左右还是上下」。 */
