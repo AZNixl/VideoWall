@@ -1406,6 +1406,15 @@ public class MainActivity extends AppCompatActivity {
         // 顶栏三个操作键，全用图标：主题切换、文件夹排布切换、设置。
         // 纯文字按钮在标题旁边显得散，图标紧凑也更容易一眼认出来。
         themeButton = WallUi.icon(this, R.drawable.ic_theme_auto, TEXT_PRIMARY, "切换主题", v -> toggleTheme());
+        TextView favoritesButton = new TextView(this);
+        favoritesButton.setText("★");
+        favoritesButton.setTextSize(25);
+        favoritesButton.setTextColor(ACCENT);
+        favoritesButton.setGravity(Gravity.CENTER);
+        favoritesButton.setContentDescription("我的收藏");
+        favoritesButton.setBackground(WallUi.ripple(this, Color.TRANSPARENT, 24, ACCENT));
+        favoritesButton.setOnClickListener(v -> showLibraryFavorites());
+        top.addView(favoritesButton, new LinearLayout.LayoutParams(d(48), d(48)));
         top.addView(themeButton);
 
         // 这个键现在开的是「浏览设置」弹窗，里面既有排布也有排序 ——
@@ -2772,6 +2781,14 @@ public class MainActivity extends AppCompatActivity {
             flashHud("同文件夹没有其他可切换的视频");
             return;
         }
+        replacePlayingVideo(index, old, next, step);
+    }
+
+    private void replacePlayingVideo(int index, Cell old, MediaItem next, int step) {
+        if (!playing || index < 0 || index >= assignedCount || cells[index] != old
+                || next == null || old.userSeeking || videoOccupied(next.id)
+                || Prefs.parseFolders(prefs.excludedFolders()).containsKey(next.bucketId)) return;
+        if (grid.indexOfChild(old.root) < 0) return;
         ++windowRequest;
         windowProbePending = false;
         savePositions();
@@ -2808,7 +2825,7 @@ public class MainActivity extends AppCompatActivity {
         applyCellChromeInsets();
         syncSingleButtons();
         updateCellChrome();
-        flashHud((step > 0 ? "下一条 · " : "上一条 · ") + next.name);
+        flashHud((step == 0 ? "已换源 · " : step > 0 ? "下一条 · " : "上一条 · ") + next.name);
     }
 
     /**
@@ -4651,60 +4668,286 @@ public class MainActivity extends AppCompatActivity {
                 && assignedCount > 0 && zoomed < 0;
     }
 
+    private Cell activeOwner(MediaItem item) {
+        if (!canManageWindows() || item == null) return null;
+        for (int i = 0; i < assignedCount; i++) {
+            if (cells[i].current == item) return cells[i];
+        }
+        return null;
+    }
+
+    private boolean liveOwner(Cell owner) {
+        return canManageWindows() && owner != null && owner.slot >= 0
+                && owner.slot < assignedCount && cells[owner.slot] == owner;
+    }
+
+    private List<MediaItem> favoriteVideos(boolean excludePlaying) {
+        java.util.Set<String> ids = prefs.favoriteIds();
+        Map<Long, String> hidden = Prefs.parseFolders(prefs.excludedFolders());
+        List<MediaItem> result = new ArrayList<>();
+        for (MediaItem item : allItems) {
+            if (ids.contains(Long.toString(item.id)) && !hidden.containsKey(item.bucketId)
+                    && (!excludePlaying || !videoOccupied(item.id))) result.add(item);
+        }
+        return result;
+    }
+
+    private void showLibraryFavorites() {
+        if (playing || loading) {
+            toast("正在读取媒体库，请稍候");
+            return;
+        }
+        List<MediaItem> items = favoriteVideos(false);
+        if (items.isEmpty()) {
+            toast("暂无收藏，可在窗口管理中右滑收藏视频");
+            return;
+        }
+        new PreviewPanel(false, true, items, null, "我的收藏").show();
+    }
+
     private void showWindowManager() {
         if (!canManageWindows()) return;
         finishZoomWork();
         cancelPlayerGestures();
         if (windowProbePending) {
-            toast("正在读取新增视频信息，请稍候");
+            toast("正在读取视频信息，请稍候");
             return;
         }
-        Cell[] session = cells;
-        String[] labels = new String[assignedCount];
-        for (int i = 0; i < assignedCount; i++) {
-            Cell c = cells[i];
-            labels[i] = (i + 1) + "  " + c.name
-                    + (i == focused ? "  · 当前" : "");
+        new PreviewPanel(true, false, null, null, "窗口管理").show();
+    }
+
+    /** 图文列表共用入口。列表行只携带视频身份，不持有易变化的槽位索引。 */
+    private final class PreviewPanel implements VideoPreviewAdapter.Host {
+        final boolean active, library;
+        final List<MediaItem> source;
+        final Cell replace;
+        final String title;
+        final VideoPreviewAdapter adapter;
+        android.widget.ListView list;
+        androidx.appcompat.app.AlertDialog dialog;
+        boolean pickChanged;
+        Cell pendingClose;
+        TextView undo;
+        final Runnable closeTimer = () -> {
+            if (dialog != null && dialog.isShowing()) {
+                commitClose();
+                refresh();
+            }
+        };
+
+        void commitClose() {
+            ui.removeCallbacks(closeTimer);
+            Cell owner = pendingClose;
+            pendingClose = null;
+            if (undo != null) undo.setVisibility(View.GONE);
+            if (liveOwner(owner) && assignedCount > 1) removePlayingWindow(owner);
         }
-        MaterialAlertDialogBuilder panel = new MaterialAlertDialogBuilder(this)
-                .setTitle("窗口管理 · " + assignedCount + " 路")
-                .setItems(labels, (dialog, which) -> {
-                    if (!canManageWindows() || cells != session
-                            || which < 0 || which >= assignedCount) return;
-                    showWindowActions(cells[which]);
-                })
-                .setNegativeButton("完成", null);
-        if (assignedCount < EXPERIMENT_LIMIT) {
-            panel.setPositiveButton("＋ 添加视频", (dialog, which) -> {
-                if (canManageWindows() && cells == session) chooseWindowFolder();
+
+        PreviewPanel(boolean active, boolean library, List<MediaItem> source,
+                     Cell replace, String title) {
+            this.active = active;
+            this.library = library;
+            this.source = source;
+            this.replace = replace;
+            this.title = title;
+            adapter = new VideoPreviewAdapter(MainActivity.this, this, active,
+                    TEXT_PRIMARY, MUTED, ACCENT, CARD, CHIP_ON);
+        }
+
+        void show() {
+            LinearLayout box = new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(d(8), d(4), d(8), 0);
+            TextView hint = new TextView(MainActivity.this);
+            hint.setText(active ? "左滑关闭窗口 · 右滑收藏 · 点击换源"
+                    : library ? "点击选择视频 · 右滑取消收藏" : "点击选择视频 · 右滑收藏");
+            hint.setTextSize(14);
+            hint.setTextColor(MUTED);
+            hint.setPadding(d(12), d(6), d(12), d(10));
+            box.addView(hint);
+            undo = new TextView(MainActivity.this);
+            undo.setTextSize(16);
+            undo.setTextColor(ACCENT);
+            undo.setMinHeight(d(48));
+            undo.setGravity(Gravity.CENTER);
+            undo.setVisibility(View.GONE);
+            undo.setOnClickListener(v -> {
+                ui.removeCallbacks(closeTimer);
+                pendingClose = null;
+                undo.setVisibility(View.GONE);
+                refresh();
             });
+            box.addView(undo);
+            list = new android.widget.ListView(MainActivity.this);
+            list.setDivider(null);
+            list.setAdapter(adapter);
+            int height = Math.min(d(480),
+                    (int) (getResources().getDisplayMetrics().heightPixels * .52f));
+            box.addView(list, new LinearLayout.LayoutParams(-1, height));
+            MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(MainActivity.this)
+                    .setTitle(title)
+                    .setView(box)
+                    .setNegativeButton(active || library ? "完成" : "返回", (d, w) -> {
+                        if (active) commitClose();
+                        if (!active && !library && canManageWindows()) chooseWindowFolder(replace);
+                    });
+            if (active) {
+                builder.setPositiveButton("＋ 添加视频", (d, w) -> { commitClose(); chooseWindowFolder(null); });
+                builder.setNeutralButton("收藏夹", (d, w) -> { commitClose(); showPlayingFavorites(null); });
+            }
+            dialog = builder.create();
+            dialog.setOnCancelListener(d -> {
+                if (active) commitClose();
+            });
+            dialog.setOnDismissListener(d -> {
+                ui.removeCallbacks(closeTimer);
+                pendingClose = null;
+                if (library && pickChanged && !playing && !isDestroyed()) refreshPickUi();
+            });
+            dialog.show();
+            refresh();
         }
-        panel.show();
+
+        void refresh() {
+            if (dialog == null || !dialog.isShowing()) return;
+            List<VideoPreviewAdapter.Entry> rows = new ArrayList<>();
+            java.util.Set<String> ids = prefs.favoriteIds();
+            if (active) {
+                if (!canManageWindows()) { dialog.dismiss(); return; }
+                int visibleCount = assignedCount - (pendingClose == null ? 0 : 1);
+                dialog.setTitle("窗口管理 · " + visibleCount + " 路");
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                        .setEnabled(visibleCount < EXPERIMENT_LIMIT);
+                for (int i = 0; i < assignedCount; i++) {
+                    Cell c = cells[i];
+                    if (c.current == null || c == pendingClose) continue;
+                    String status = c.stale ? "解码失败" : c.mp == null ? "加载中"
+                            : mpIsPlaying(c) ? "播放中" : "已暂停";
+                    String info = PlayerUi.time(mpPosition(c)) + " / "
+                            + PlayerUi.time(c.mp == null ? c.current.durationMs : mpDuration(c))
+                            + "\n" + status + (i == focused ? " · 当前" : "");
+                    rows.add(new VideoPreviewAdapter.Entry(c.current,
+                            (i + 1) + "  " + c.name, info, i == focused));
+                }
+            } else {
+                for (MediaItem item : source) {
+                    if (library && !ids.contains(Long.toString(item.id))) continue;
+                    boolean chosen = library && picked.contains(item);
+                    rows.add(new VideoPreviewAdapter.Entry(item, item.name,
+                            PlayerUi.time(item.durationMs) + " · " + item.size
+                            + (chosen ? " · 已选" : ""), chosen));
+                }
+            }
+            if (rows.isEmpty()) {
+                dialog.dismiss();
+                toast("列表中已没有视频");
+                return;
+            }
+            adapter.submit(rows, ids);
+        }
+
+        @Override public void thumbnail(MediaItem item, ImageView target) {
+            if (prefs.showThumbnails()) loadThumb(item, target);
+        }
+
+        @Override public void open(MediaItem item) {
+            if (!dialog.isShowing()) return;
+            if (library) {
+                if (playing || !allItems.contains(item)) return;
+                togglePick(item);
+                pickChanged = true;
+                refresh();
+                return;
+            }
+            if (!canManageWindows()) return;
+            if (active) commitClose();
+            dialog.dismiss();
+            if (active) {
+                Cell owner = activeOwner(item);
+                if (owner != null) showWindowActions(owner);
+            } else {
+                prepareWindowVideo(item, replace);
+            }
+        }
+
+        @Override public void favorite(MediaItem item) {
+            if (!dialog.isShowing()) return;
+            boolean added = prefs.toggleFavorite(item.id);
+            toast(added ? "已收藏" : "已取消收藏");
+            refresh();
+        }
+
+        @Override public void close(MediaItem item) {
+            if (!active || !dialog.isShowing()) return;
+            commitClose();
+            Cell owner = activeOwner(item);
+            if (owner == null) return;
+            if (assignedCount <= 1) {
+                refresh();
+                toast("最后一路不能关闭，请使用返回键退出播放");
+                return;
+            }
+            pendingClose = owner;
+            undo.setText("第 " + (owner.slot + 1) + " 路将在 4 秒后关闭 · 撤销");
+            undo.setVisibility(View.VISIBLE);
+            ui.postDelayed(closeTimer, 4000);
+            refresh();
+        }
+    }
+
+    private void showPlayingFavorites(Cell replace) {
+        if (!canManageWindows() || (replace != null && !liveOwner(replace))) return;
+        if (replace == null && assignedCount >= EXPERIMENT_LIMIT) {
+            toast("窗口已满，请选择某一路更换视频源");
+            return;
+        }
+        List<MediaItem> list = favoriteVideos(true);
+        if (list.isEmpty()) {
+            toast("没有可用的收藏视频");
+            return;
+        }
+        new PreviewPanel(false, false, list, replace,
+                replace == null ? "收藏夹 · 添加视频" : "收藏夹 · 更换视频源").show();
     }
 
     private void showWindowActions(Cell owner) {
-        if (!canManageWindows() || owner == null) return;
-        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("第 " + (owner.slot + 1) + " 路")
-                .setMessage(owner.name + "\n\n移除窗口不会删除本地视频文件。")
-                .setNegativeButton("返回", (d, w) -> showWindowManager())
-                .setNeutralButton("选中窗口", (d, w) -> {
-                    if (canManageWindows() && owner.slot >= 0
-                            && owner.slot < assignedCount && cells[owner.slot] == owner) {
-                        focused = owner.slot;
-                        applyAudio(false);
-                        showControls();
+        if (!liveOwner(owner)) return;
+        boolean starred = prefs.favoriteIds().contains(Long.toString(owner.videoId));
+        List<String> actions = new ArrayList<>();
+        actions.add("选中窗口");
+        actions.add("更换视频源");
+        actions.add("从收藏夹换源");
+        actions.add(starred ? "取消收藏" : "收藏视频");
+        if (assignedCount > 1) actions.add("关闭窗口（不删除文件）");
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("第 " + (owner.slot + 1) + " 路 · " + owner.name)
+                .setItems(actions.toArray(new String[0]), (dialog, which) -> {
+                    if (!liveOwner(owner)) return;
+                    switch (which) {
+                        case 0:
+                            focused = owner.slot;
+                            applyAudio(false);
+                            showControls();
+                            break;
+                        case 1: chooseWindowFolder(owner); break;
+                        case 2: showPlayingFavorites(owner); break;
+                        case 3:
+                            prefs.toggleFavorite(owner.videoId);
+                            showWindowManager();
+                            break;
+                        case 4:
+                            removePlayingWindow(owner);
+                            showWindowManager();
+                            break;
                     }
-                });
-        if (assignedCount > 1) {
-            dialog.setPositiveButton("移除窗口", (d, w) -> removePlayingWindow(owner));
-        }
-        dialog.show();
+                })
+                .setNegativeButton("返回", (d, w) -> showWindowManager())
+                .show();
     }
 
-    private void chooseWindowFolder() {
-        if (!canManageWindows()) return;
-        if (assignedCount >= EXPERIMENT_LIMIT) {
+    private void chooseWindowFolder(Cell replace) {
+        if (!canManageWindows() || (replace != null && !liveOwner(replace))) return;
+        if (replace == null && assignedCount >= EXPERIMENT_LIMIT) {
             toast("实验版最多同时选择 " + EXPERIMENT_LIMIT + " 路");
             return;
         }
@@ -4738,41 +4981,34 @@ public class MainActivity extends AppCompatActivity {
             names[i] = dir + "  ·  " + groups.get(dir).size() + " 个视频";
         }
         new MaterialAlertDialogBuilder(this)
-                .setTitle("添加视频 · 选择文件夹")
+                .setTitle(replace == null ? "添加视频 · 选择文件夹" : "换源 · 选择文件夹")
                 .setItems(names, (dialog, which) -> {
-                    if (!canManageWindows()) return;
+                    if (!canManageWindows() || (replace != null && !liveOwner(replace))) return;
                     String name = dirs.get(which);
-                    chooseWindowVideo(name, groups.get(name));
+                    chooseWindowVideo(name, groups.get(name), replace);
                 })
+                .setNeutralButton("收藏夹", (d, w) -> showPlayingFavorites(replace))
                 .setNegativeButton("返回", (dialog, which) -> showWindowManager())
                 .show();
     }
 
-    private void chooseWindowVideo(String folder, List<MediaItem> list) {
+    private void chooseWindowVideo(String folder, List<MediaItem> list, Cell replace) {
         if (!canManageWindows() || list == null || list.isEmpty()) return;
-        String[] names = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            MediaItem item = list.get(i);
-            names[i] = item.name + "  ·  " + PlayerUi.time(item.durationMs);
-        }
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(folder)
-                .setItems(names, (dialog, which) -> prepareWindowVideo(list.get(which)))
-                .setNegativeButton("返回", (dialog, which) -> chooseWindowFolder())
-                .show();
+        new PreviewPanel(false, false, list, replace, folder).show();
     }
 
-    private void prepareWindowVideo(MediaItem item) {
+    private void prepareWindowVideo(MediaItem item, Cell replace) {
         if (!canManageWindows() || item == null || windowProbePending) return;
-        if (assignedCount >= EXPERIMENT_LIMIT || videoOccupied(item.id)) {
+        if ((replace == null && assignedCount >= EXPERIMENT_LIMIT) || videoOccupied(item.id)) {
             toast("视频已在播放或窗口数量已达上限");
             return;
         }
+        if (replace != null && !liveOwner(replace)) return;
         final int request = ++windowRequest;
         final Cell[] session = cells;
         final boolean check = prefs.preflightCheck();
         final List<MediaItem> candidates = new ArrayList<>();
-        for (int i = 0; i < assignedCount; i++) candidates.add(cells[i].current);
+        for (int i = 0; i < assignedCount; i++) if (cells[i] != replace) candidates.add(cells[i].current);
         candidates.add(item);
         windowProbePending = true;
         flashHud("正在读取视频信息");
@@ -4793,18 +5029,28 @@ public class MainActivity extends AppCompatActivity {
                 if (check && isRisky(candidates)) {
                     new MaterialAlertDialogBuilder(this)
                             .setTitle("性能提醒")
-                            .setMessage("增加这一路可能超出设备的并发解码能力，是否继续？")
-                            .setPositiveButton("继续添加", (d, w) -> {
+                            .setMessage("本次选择可能超出设备的并发解码能力，是否继续？")
+                            .setPositiveButton("继续", (d, w) -> {
                                 if (request == windowRequest && session == cells)
-                                    addPlayingWindow(item);
+                                    commitWindowSource(item, replace);
                             })
                             .setNegativeButton("取消", null)
                             .show();
                 } else {
-                    addPlayingWindow(item);
+                    commitWindowSource(item, replace);
                 }
             });
         });
+    }
+
+    private void commitWindowSource(MediaItem item, Cell replace) {
+        if (!canManageWindows() || item == null || videoOccupied(item.id)) return;
+        if (replace == null) {
+            addPlayingWindow(item);
+        } else if (liveOwner(replace)) {
+            finishZoomWork();
+            replacePlayingVideo(replace.slot, replace, item, 0);
+        }
     }
 
     private void addPlayingWindow(MediaItem item) {
@@ -5491,24 +5737,31 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void loadThumb(MediaItem it, ImageView target) {
+        // 回收列表行时使用独立请求标记，避免旧图片覆盖新绑定。
+        Object request = new Object();
+        target.setTag(request);
         Bitmap cached = thumbCache.get(it.id);
-        if (cached != null) {
-            target.setImageBitmap(cached);
-            return;
-        }
-        if (Build.VERSION.SDK_INT < 29) return;
+        target.setImageBitmap(cached);
+        if (cached != null || pool.isShutdown()) return;
         pool.execute(() -> {
-            Bitmap bmp = null;
-            try {
-                bmp = getContentResolver().loadThumbnail(it.uri(), new Size(234, 144), null);
-            } catch (Throwable ignored) {
+            Bitmap bmp = thumbCache.get(it.id);
+            if (bmp == null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        bmp = getContentResolver().loadThumbnail(it.uri(), new Size(234, 144), null);
+                    } else {
+                        bmp = android.provider.MediaStore.Video.Thumbnails.getThumbnail(
+                                getContentResolver(), it.id,
+                                android.provider.MediaStore.Video.Thumbnails.MINI_KIND, null);
+                    }
+                } catch (java.io.IOException | RuntimeException ignored) {}
             }
-            final Bitmap f = bmp;
-            if (f == null) return;
+            final Bitmap result = bmp;
+            if (result == null) return;
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                thumbCache.put(it.id, f);
-                target.setImageBitmap(f);
+                thumbCache.put(it.id, result);
+                if (target.getTag() == request) target.setImageBitmap(result);
             });
         });
     }

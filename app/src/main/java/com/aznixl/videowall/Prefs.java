@@ -49,6 +49,21 @@ public final class Prefs {
 
     // ---- 排布
 
+    // 收藏独立于选片列表；复制集合后再写入，不修改 SharedPreferences 返回值。
+    public java.util.Set<String> favoriteIds() {
+        return new java.util.HashSet<>(sp.getStringSet("favoriteVideoIds",
+                java.util.Collections.emptySet()));
+    }
+
+    public boolean toggleFavorite(long id) {
+        java.util.Set<String> ids = favoriteIds();
+        String key = Long.toString(id);
+        boolean added = ids.add(key);
+        if (!added) ids.remove(key);
+        sp.edit().putStringSet("favoriteVideoIds", ids).apply();
+        return added;
+    }
+
     public int layoutMode() {
         int mode = sp.getInt("layout", LAYOUT_GRID);
         return mode >= LAYOUT_GRID && mode <= LAYOUT_TOP_GRID ? mode : LAYOUT_GRID;
