@@ -35,7 +35,11 @@ Build #33 用户真机反馈测试通过，继续在 experimental/multi-player �
 - 独立 Python 数学模型完成 45,927 组方向判定及 162,540 组进度边界检查，全部通过。
 - 控制器 16 个 Host 接口与实现静态核对一致。
 - 模型检查不代表 Android 实际触摸、解码和倍速兼容性测试。
-- 云端编译及真机验证待记录。
+- 2026-12-22，[Build #34](https://github.com/AZNixl/VideoWall/actions/runs/50948935845) 首次云端编译通过，耗时 1 分 50 秒。
+- 对应提交 `f99976e`，实验分支 `experimental/multi-player`。
+- Release APK 已下载并通过 ZIP、APK 内部文件完整性检查，大小 16,424,665 字节。
+- Release SHA256：`ade8301122136c4803c8a85cf448b1e895caf413af718acbfc83199235cbf33c`。
+- 待真机验证：横滑进度灵敏度、长按倍速恢复、播放结束保护、多路双击放大与还原、侧栏交换及上下换片回归。
 
 ## 未发布 — 实验 03：单窗口上下滑动换片
 
