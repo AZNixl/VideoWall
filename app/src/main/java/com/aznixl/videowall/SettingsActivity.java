@@ -201,8 +201,8 @@ public class SettingsActivity extends AppCompatActivity {
 
         section("排布与显示");
 
-        choice("排布模式", "手动选择，不随系统横竖屏自动切换",
-                new String[]{"2×2 网格", "一字排开（1×4）"},
+        choice("排布模式", "复合布局：第一路为主屏，第二路在顶部，其余排列在右侧",
+                new String[]{"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏"},
                 prefs.layoutMode(),
                 prefs::setLayoutMode);
 
@@ -229,7 +229,7 @@ public class SettingsActivity extends AppCompatActivity {
         section("音频");
 
         choice("音频模式", audioHint(),
-                new String[]{"四路同时出声", "只让选中格出声"},
+                new String[]{"全部视频同时出声", "只让选中格出声"},
                 prefs.audioMode(),
                 prefs::setAudioMode);
 
@@ -450,7 +450,7 @@ public class SettingsActivity extends AppCompatActivity {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("关于视频墙")
                 .setMessage(
-                        "至多 4 路视频同时铺满屏幕播放的本地播放器。\n\n"
+                        "支持多路视频并发播放与动态布局的本地播放器。\n\n"
                                 + "作者　　" + AUTHOR + "\n"
                                 + "项目　　" + PROJECT_URL_SHORT + "\n"
                                 + "包名　　" + getPackageName() + "\n"
@@ -496,7 +496,7 @@ public class SettingsActivity extends AppCompatActivity {
     private String audioHint() {
         return prefs.audioMode() == Prefs.AUDIO_FOCUS
                 ? "只让当前选中格出声，其余静音"
-                : "四路音频同时响，由系统混音";
+                : "所有视频同时出声，由系统混音";
     }
 
     private static int indexOfTimeout(int ms) {

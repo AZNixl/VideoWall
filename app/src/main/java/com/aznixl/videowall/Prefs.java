@@ -17,11 +17,12 @@ public final class Prefs {
     private static final String FILE = "videowall";
 
     // 排布
-    public static final int LAYOUT_GRID = 0;   // 2x2
-    public static final int LAYOUT_ROW = 1;    // 1x4 一字排开
+    public static final int LAYOUT_GRID = 0;   // 自适应宫格
+    public static final int LAYOUT_ROW = 1;
+    public static final int LAYOUT_COMPOSITE = 2;
 
     // 音频
-    public static final int AUDIO_ALL = 0;     // 四路同时出声
+    public static final int AUDIO_ALL = 0;     // 全部视频同时出声
     public static final int AUDIO_FOCUS = 1;   // 只让选中格出声
     // 曾经有过 AUDIO_MUTE = 2。按需求砍掉了 ——
     // 但老装机上可能还存着 2，getter 里夹一下顺序，避免落到"两档都不是"的尴尬值。
@@ -48,7 +49,8 @@ public final class Prefs {
     // ---- 排布
 
     public int layoutMode() {
-        return sp.getInt("layout", LAYOUT_GRID);
+        int mode = sp.getInt("layout", LAYOUT_GRID);
+        return mode >= LAYOUT_GRID && mode <= LAYOUT_COMPOSITE ? mode : LAYOUT_GRID;
     }
 
     public void setLayoutMode(int v) {

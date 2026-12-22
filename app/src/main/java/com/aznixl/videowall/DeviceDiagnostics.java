@@ -55,7 +55,7 @@ final class DeviceDiagnostics {
         }
 
         sb.append("\n声明上限只是参考，真实瓶颈常是内存带宽 ——").append('\n');
-        sb.append("以四路能不能同时起播为准。");
+        sb.append("以不同分辨率下实际能够稳定播放的路数为准。");
         return sb.toString();
     }
 

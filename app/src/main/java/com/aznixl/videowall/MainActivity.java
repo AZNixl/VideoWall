@@ -42,7 +42,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
-import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -79,9 +78,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 视频墙 —— 4 路视频同时铺满屏幕播放。
+ * 视频墙 —— 多路视频同时铺满屏幕播放。
  *
- * 流程：进入 → 按文件夹挑视频（最多 4 个）→ 开始播放 → 按选定排布铺满全屏。
+ * 流程：进入 → 按文件夹挑视频→ 开始播放 → 按选定排布铺满全屏。
  *
  * 血统：UI 骨架与交互思路来自一份 Tasker「Java 代码」动作里的 650 行内嵌脚本，
  * 本文件把它重写为正规 Activity，并按实际使用反馈逐步重做交互与设置。
@@ -89,9 +88,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
 
     private static final String TAG = "VideoWall";
-    private static final int MAX_CELLS = 4;
-    /** 排布最多用到的行数（2×2、以及「铺满」时 1 大 2 小 / 上下两分）。 */
-    private static final int MAX_ROWS = 2;
+    // 实验版防止误选大量视频；布局引擎不依赖此值。
+    private static final int EXPERIMENT_LIMIT = 16;
     private static final int REQ_PERM = 1001;
     /** 用 SAF 让用户选一个字幕文件。 */
     private static final int REQ_PICK_SRT = 1002;
@@ -201,9 +199,12 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- 播放页
     private FrameLayout playView;
-    private GridLayout grid;
+    private FrameLayout grid;
+    private int[] displayOrder = new int[0];
+    private HorizontalScrollView slotScroller;
+    private int prepareRequest;
     private LinearLayout topBar;
-    private final Cell[] cells = new Cell[MAX_CELLS];
+    private Cell[] cells = new Cell[0];
     private ImageView audioButton;
     private ImageView layoutButton;
     /** 播放页顶栏的「播放/暂停」全局键（图标随在播状态变）。 */
@@ -237,7 +238,7 @@ public class MainActivity extends AppCompatActivity {
     /** 单视频时的音轨（语言）选择键。 */
     private ImageView languageButton;
     /** 每格当前选中的音轨下标（全局 track index）。-1 = 没手动选过，用播放器默认。 */
-    private final int[] selectedAudioTrack = {-1, -1, -1, -1};
+    private int[] selectedAudioTrack = new int[0];
     private AudioManager audioManager;
 
     // ---- 语音识别（实时字幕）。只在单视频时用。
@@ -259,7 +260,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean playing;
     private int focused;
     private boolean controlsVisible = true;
-    /** 本次播放实际用到的格子数（1～4），「弹性铺满」按它决定排布。 */
+    /** 本次播放实际用到的格子数，「弹性铺满」按它决定排布。 */
     private int assignedCount;
     /** 上次应用的排布指纹（模式/数量/屏幕宽高/是否铺满），避免无谓重排。 */
     private String appliedLayoutSig = "";
@@ -273,7 +274,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private int zoomed = -1;
     /** 放大前哪些格在播，用于还原时把它们接着放回去。 */
-    private final boolean[] wasPlayingBeforeZoom = new boolean[MAX_CELLS];
+    private boolean[] wasPlayingBeforeZoom = new boolean[0];
     /** 「降到 2 路」的建议每次播放最多弹一次。 */
     private boolean degradeSuggested;
     /** 进播放页的操作提示每次启动只提示一次，别每次播放都烦人。 */
@@ -306,6 +307,7 @@ public class MainActivity extends AppCompatActivity {
         ImageView zoomButton;
         boolean userSeeking;
         boolean highlighted;
+        boolean secondary;
         boolean leftEdge;
         boolean rightEdge;
         boolean bottomEdge;
@@ -514,7 +516,7 @@ public class MainActivity extends AppCompatActivity {
         if (!loadSrt(uri)) return;
         subSourceName = "手动选择";
         int idx = gestureCell();
-        if (idx >= 0 && idx < MAX_CELLS && cells[idx] != null) {
+        if (idx >= 0 && idx < cells.length && cells[idx] != null) {
             subUriByVideo.put(cells[idx].videoId, uri.toString());
         }
         showControls();
@@ -542,7 +544,7 @@ public class MainActivity extends AppCompatActivity {
     private void savePositions() {
         if (prefs.startMode() != Prefs.START_RESUME) return;
         LinkedHashMap<Long, Long> map = Prefs.parseNumbers(prefs.resumePositions());
-        for (int i = 0; i < MAX_CELLS && i < picked.size(); i++) {
+        for (int i = 0; i < cells.length && i < picked.size(); i++) {
             Cell c = cells[i];
             if (c == null || c.mp == null) continue;
             long id = picked.get(i).id;
@@ -713,10 +715,10 @@ public class MainActivity extends AppCompatActivity {
      * 拖到边上会把系统手势触发出来。按钮是点击不是拖动，不需要躲。
      */
     private void applyCellChromeInsets() {
-        if (cells[0] == null) return;
+        if (cells.length == 0 || cells[0] == null) return;
         int lift = insetGestureBottom + d(20);
 
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             Cell c = cells[i];
             if (c == null || c.bottomOverlay == null) continue;
 
@@ -830,7 +832,7 @@ public class MainActivity extends AppCompatActivity {
         col.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("至多 4 路视频同时铺满屏幕播放");
+        sub.setText("动态布局 · 多路视频同时播放");
         sub.setTextColor(MUTED);
         sub.setTextSize(13);
         sub.setGravity(Gravity.CENTER);
@@ -1412,7 +1414,10 @@ public class MainActivity extends AppCompatActivity {
 
         slotsBar = new LinearLayout(this);
         slotsBar.setOrientation(LinearLayout.HORIZONTAL);
-        pickBottomBar.addView(slotsBar);
+        slotScroller = new HorizontalScrollView(this);
+        slotScroller.setHorizontalScrollBarEnabled(false);
+        slotScroller.addView(slotsBar, new FrameLayout.LayoutParams(-2, -2));
+        pickBottomBar.addView(slotScroller, new LinearLayout.LayoutParams(-1, -2));
 
         startButton = new TextView(this);
         startButton.setText("先选视频");
@@ -1435,14 +1440,14 @@ public class MainActivity extends AppCompatActivity {
     private void renderSlots() {
         slotsBar.removeAllViews();
         int count = picked.size();
-        slotsBar.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
-        for (int i = 0; i < MAX_CELLS && count > 0; i++) {
-            MediaItem item = i < count ? picked.get(i) : null;
+        slotScroller.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < count; i++) {
+            MediaItem item = picked.get(i);
             FrameLayout slot = new FrameLayout(this);
             slot.setBackground(WallUi.surface(this, item == null ? CHIP : CHIP_ON, 12));
             slot.setClipToOutline(true);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, d(56), 1f);
-            lp.setMargins(i == 0 ? 0 : d(4), 0, i == MAX_CELLS - 1 ? 0 : d(4), 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(d(72), d(56));
+            lp.setMargins(i == 0 ? 0 : d(4), 0, i == count - 1 ? 0 : d(4), 0);
             slotsBar.addView(slot, lp);
 
             if (item != null) {
@@ -1483,7 +1488,7 @@ public class MainActivity extends AppCompatActivity {
         startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
                 WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));
         startButton.setTextColor(ready ? ON_ACCENT : MUTED);
-        startButton.setText(ready ? "开始播放 · " + count + " 路" : "选择视频后播放，最多 4 路");
+        startButton.setText(ready ? "开始播放 · " + count + " 路" : "选择视频后播放 · 多路实验版");
     }
 
     private void refreshPickUi() {
@@ -2069,11 +2074,12 @@ public class MainActivity extends AppCompatActivity {
         if (picked.contains(it)) {
             picked.remove(it);
         } else {
-            if (picked.size() >= MAX_CELLS) {
-                toast("最多选 " + MAX_CELLS + " 个，先去掉一个");
+            if (picked.size() >= EXPERIMENT_LIMIT) {
+                toast("实验版最多选择 " + EXPERIMENT_LIMIT + " 个视频");
                 return;
             }
             picked.add(it);
+            slotScroller.post(() -> slotScroller.fullScroll(View.FOCUS_RIGHT));
         }
         savePick();
         renderSlots();
@@ -2137,13 +2143,12 @@ public class MainActivity extends AppCompatActivity {
         FrameLayout f = new FrameLayout(this);
         f.setBackgroundColor(Color.BLACK);
 
-        grid = new GridLayout(this);
-        for (int i = 0; i < MAX_CELLS; i++) {
-            Cell c = new Cell();
-            c.root = cellView(c, i);
-            grid.addView(c.root);
-            cells[i] = c;
-        }
+        grid = new FrameLayout(this);
+        grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (playing && (r-l != or-ol || b-t != ob-ot)) {
+                applyLayoutMode(true);
+            }
+        });
         f.addView(grid, new FrameLayout.LayoutParams(-1, -1));
 
         topBar = new LinearLayout(this);
@@ -2196,9 +2201,15 @@ public class MainActivity extends AppCompatActivity {
         layoutButton = pillIconFlat(R.drawable.ic_view_grid, v -> {
             // 放大态下排布被那一格占着，先退出放大，否则改了排布看不出任何变化
             if (zoomed >= 0) restoreFromZoom();
-            prefs.setLayoutMode(prefs.layoutMode() == Prefs.LAYOUT_ROW ? Prefs.LAYOUT_GRID : Prefs.LAYOUT_ROW);
-            applyLayoutMode(true);
-            showControls();
+            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏"};
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("播放布局")
+                    .setSingleChoiceItems(names, prefs.layoutMode(), (dialog, which) -> {
+                        prefs.setLayoutMode(which);
+                        applyLayoutMode(true);
+                        showControls();
+                        dialog.dismiss();
+                    }).show();
         });
         keys.addView(layoutButton);
 
@@ -2534,6 +2545,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         c.vv.setOnErrorListener((mp, what, extra) -> {
+            if (c.stale || fixIdx >= cells.length || cells[fixIdx] != c) return true;
             // 关键：先断开引用再报错。
             // MediaPlayer 进入 Error 态后，isPlaying()/getCurrentPosition() 全部抛
             // IllegalStateException；而 ticker 每 400ms 就会遍历 4 格摸一遍，
@@ -2584,6 +2596,18 @@ public class MainActivity extends AppCompatActivity {
      * 现在点哪格就选哪格，控制条同时也唤出来；要暂停/播放请用格内那条的 ▶/‖ 键。
      */
     private void onCellTap(int index) {
+        if (!playing || index < 0 || index >= assignedCount) return;
+        if (zoomed < 0 && prefs.layoutMode() == Prefs.LAYOUT_COMPOSITE
+                && assignedCount >= 3 && cells[index].secondary) {
+            for (int pos = 2; pos < assignedCount; pos++) {
+                if (displayOrder[pos] == index) {
+                    displayOrder[pos] = displayOrder[0];
+                    displayOrder[0] = index;
+                    applyLayoutMode(true);
+                    break;
+                }
+            }
+        }
         boolean changed = focused != index;
         focused = index;
         applyAudio();          // 顺带刷新选中高亮
@@ -2594,6 +2618,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void toggleCell(int index) {
+        if (!playing || index < 0 || index >= assignedCount || index >= cells.length) return;
         Cell c = cells[index];
         if (c == null || c.mp == null) {
             applyAudio();
@@ -2609,6 +2634,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void seekBy(int index, long deltaMs) {
+        if (!playing || index < 0 || index >= assignedCount || index >= cells.length) return;
         Cell c = cells[index];
         if (c == null || c.mp == null) return;
         long target = mpPosition(c) + deltaMs;
@@ -2630,6 +2656,7 @@ public class MainActivity extends AppCompatActivity {
      * 还原时按放大前的播放状态把该起的起回来，不会把原本暂停的也一起放了。
      */
     private void toggleZoom(int index) {
+        if (!playing || index < 0 || index >= assignedCount || index >= cells.length) return;
         if (zoomed >= 0) {
             restoreFromZoom();
             return;
@@ -2637,12 +2664,12 @@ public class MainActivity extends AppCompatActivity {
         Cell z = cells[index];
         if (z == null || z.mp == null) return;
 
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             wasPlayingBeforeZoom[i] = mpIsPlaying(cells[i]);
         }
         zoomed = index;
         focused = index;
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             if (i != index) mpPause(cells[i]);
         }
         applyLayoutMode(true);
@@ -2655,7 +2682,7 @@ public class MainActivity extends AppCompatActivity {
         int was = zoomed;
         zoomed = -1;
         applyLayoutMode(true);
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             if (i == was) continue;
             if (wasPlayingBeforeZoom[i] && cells[i].mp != null) mpStart(cells[i]);
         }
@@ -2668,7 +2695,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** 屏幕上是不是只有一路视频（只选了一个，或把某一路放大到全屏）。 */
     private boolean singleMode() {
-        return assignedCount == 1 || (zoomed >= 0 && zoomed < MAX_CELLS);
+        return assignedCount == 1 || (zoomed >= 0 && zoomed < cells.length);
     }
 
     /** 单视频手势作用的格子。 */
@@ -2761,7 +2788,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private void cycleAb() {
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         if (c == null || c.mp == null) {
             toast("这一格还没有视频");
             return;
@@ -2793,7 +2820,7 @@ public class MainActivity extends AppCompatActivity {
     private void enforceAbLoop() {
         if (abA < 0 || abB <= abA || !playing) return;
         int idx = gestureCell();
-        if (idx < 0 || idx >= MAX_CELLS) return;
+        if (idx < 0 || idx >= cells.length) return;
         Cell c = cells[idx];
         if (c == null || c.mp == null || c.userSeeking || !mpIsPlaying(c)) return;
         if (mpPosition(c) >= abB) {
@@ -2972,7 +2999,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void fillSubtitleDialog(LinearLayout box, Dialog dlg) {
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         boolean hasVideo = c != null && c.mp != null;
 
         // 状态说明。加载完字幕之后文字会变，所以留着引用原地改
@@ -3221,7 +3248,7 @@ public class MainActivity extends AppCompatActivity {
     /** 找同名字幕 / 手动选。抽出来是因为弹窗和顶栏键都要用。 */
     private void startSubtitleLoad() {
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         if (c == null || c.mp == null) {
             toast("这一格还没有视频");
             return;
@@ -3279,7 +3306,7 @@ public class MainActivity extends AppCompatActivity {
     private void layoutSubtitle() {
         if (subLabel == null || playView == null) return;
         int idx = gestureCell();
-        if (idx < 0 || idx >= MAX_CELLS) return;
+        if (idx < 0 || idx >= cells.length) return;
         Cell c = cells[idx];
         if (c == null || c.vv == null || c.vv.getHeight() <= 0) return;
 
@@ -3313,7 +3340,7 @@ public class MainActivity extends AppCompatActivity {
     private void updateSubtitle() {
         if (!subOn || subLabel == null) return;
         int idx = gestureCell();
-        if (idx < 0 || idx >= MAX_CELLS) return;
+        if (idx < 0 || idx >= cells.length) return;
         Cell c = cells[idx];
         if (c == null || c.mp == null) return;
         if (!singleMode()) return;
@@ -3360,7 +3387,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private void onAudioTrackButton() {
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         if (c == null || c.mp == null) {
             toast("这一格还没有视频");
             return;
@@ -3415,6 +3442,11 @@ public class MainActivity extends AppCompatActivity {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("音轨")
                 .setSingleChoiceItems(items, checked, (dlg, which) -> {
+                    if (!playing || idx >= assignedCount || idx >= cells.length
+                            || cells[idx] != c || c.stale || c.mp == null) {
+                        dlg.dismiss();
+                        return;
+                    }
                     int track = map[which];
                     try {
                         c.mp.selectTrack(track);
@@ -3495,7 +3527,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private void syncAsr() {
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         boolean want = singleMode() && prefs.asrEnabled() && c != null && c.mp != null;
         Log.i(TAG, "syncAsr: single=" + singleMode() + " enabled=" + prefs.asrEnabled()
                 + " cell=" + (c != null) + " mp=" + (c != null && c.mp != null)
@@ -3645,7 +3677,7 @@ public class MainActivity extends AppCompatActivity {
     /** 往格子的信息行上挂一句状态（不新加控件）。 */
     private void setChromeStatus(String s) {
         int idx = gestureCell();
-        if (idx < 0 || idx >= MAX_CELLS) return;
+        if (idx < 0 || idx >= cells.length) return;
         Cell c = cells[idx];
         if (c == null) return;
         if (asrSavedLabel == null) asrSavedLabel = c.nameLabel.getText().toString();
@@ -3758,7 +3790,7 @@ public class MainActivity extends AppCompatActivity {
         if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("建不出字幕目录");
 
         int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < MAX_CELLS) ? cells[idx] : null;
+        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
         String base = (c != null && !c.name.isEmpty()) ? c.name : "subtitle";
         int dot = base.lastIndexOf('.');
         if (dot > 0) base = base.substring(0, dot);
@@ -3781,7 +3813,7 @@ public class MainActivity extends AppCompatActivity {
     private void restoreAsrLabel() {
         if (asrSavedLabel == null) return;
         int idx = gestureCell();
-        if (idx >= 0 && idx < MAX_CELLS && cells[idx] != null) {
+        if (idx >= 0 && idx < cells.length && cells[idx] != null) {
             cells[idx].nameLabel.setText(asrSavedLabel);
         }
         asrSavedLabel = null;
@@ -3803,7 +3835,7 @@ public class MainActivity extends AppCompatActivity {
         subtitleButton.setBackground(tintCircleBg(subOn ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
         // 音轨键：默认（没手动选过）半亮，选过就点亮
         int gidx = gestureCell();
-        boolean picked = gidx >= 0 && gidx < MAX_CELLS && selectedAudioTrack[gidx] >= 0;
+        boolean picked = gidx >= 0 && gidx < cells.length && selectedAudioTrack[gidx] >= 0;
         languageButton.setAlpha(picked ? 1f : 0.5f);
         languageButton.setBackground(tintCircleBg(picked ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
     }
@@ -3817,152 +3849,69 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------ 排布模式
 
-    /**
-     * 排布。两个手动模式（2×2 / 1×4）只由设置或顶栏决定，不跟着系统横竖屏走；
-     * 另有一个「不足 4 个时自动铺满」的开关，按实际数量把屏幕吃满。
-     *
-     * 实现上复用同一个 GridLayout，只改子项 spec 与 columnCount/rowCount ——
-     * 不摘挂子 View，也就不会重建 Surface、不会打断正在播的几路。
-     */
-    private void applyLayoutMode(boolean force) {
-        int mode = prefs.layoutMode();
-        boolean row = mode == Prefs.LAYOUT_ROW;
-        boolean wide = wideScreen();
-        boolean fill = prefs.fillScreen() && assignedCount > 0 && assignedCount < MAX_CELLS;
-        // 放大态优先于一切排布设置：某一格独占整个容器
-        boolean zoom = zoomed >= 0 && zoomed < MAX_CELLS;
+    /** 在每次进入播放时创建当前会话需要的窗口，不预建全部实验容量。 */
+    private void createPlaybackCells(int active) {
+        grid.removeAllViews();
+        int count = Math.max(4, active);
+        cells = new Cell[count];
+        wasPlayingBeforeZoom = new boolean[count];
+        selectedAudioTrack = new int[count];
+        java.util.Arrays.fill(selectedAudioTrack, -1);
+        displayOrder = new int[count];
+        for (int i = 0; i < count; i++) {
+            displayOrder[i] = i;
+            Cell cell = new Cell();
+            cells[i] = cell;
+            cell.root = cellView(cell, i);
+            cell.root.setVisibility(View.GONE);
+            grid.addView(cell.root, new FrameLayout.LayoutParams(1, 1));
+        }
+        appliedLayoutSig = "";
+    }
 
-        String sig = mode + "/" + assignedCount + "/" + (wide ? 1 : 0) + "/" + (fill ? 1 : 0)
-                + "/z" + zoomed;
+    /** 用整数矩形定位。交换主副屏时不移除正在播放的 VideoView。 */
+    private void applyLayoutMode(boolean force) {
+        if (grid == null || cells.length == 0 || assignedCount == 0) return;
+        int width = grid.getWidth();
+        int height = grid.getHeight();
+        if (width <= 0 || height <= 0) return;
+        int mode = prefs.layoutMode();
+        String sig = mode + "/" + assignedCount + "/" + width + "/" + height
+                + "/" + prefs.fillScreen() + "/" + zoomed
+                + "/" + java.util.Arrays.toString(displayOrder);
         if (!force && sig.equals(appliedLayoutSig)) {
             syncQuickButtons();
             return;
         }
         appliedLayoutSig = sig;
-
-        // 目标排布。cols/rows 必须与下面 spec 循环里实际用到的最大索引严格一致 ——
-        // 多了会让权重列/行分走空间（比如 2 路上下排却声明 2 列，右列会变 0 宽再把位置留空），
-        // 少了直接触发 GridLayout 的计数校验异常。所以两边共用同一套分支判断。
-        int cols;
-        int rows;
-        if (zoom) {
-            // 放大态：1 列 1 行，只有那一格可见
-            cols = 1;
-            rows = 1;
-        } else if (!fill) {
-            // 手动模式：格子数固定，空的就空着（显示占位「—」）
-            cols = row ? MAX_CELLS : 2;
-            rows = row ? 1 : 2;
-        } else if (assignedCount == 1) {
-            cols = 1;
-            rows = 1;
-        } else if (assignedCount == 2) {
-            if (row || wide) {
-                cols = 2;
-                rows = 1;
-            } else {
-                cols = 1;
-                rows = 2;
+        WallLayoutEngine.Plan plan = WallLayoutEngine.calculate(
+                width, height, cells.length, assignedCount, mode,
+                prefs.fillScreen(), zoomed, displayOrder);
+        appliedCols = plan.columns;
+        appliedRows = plan.rows;
+        for (int i = 0; i < cells.length; i++) {
+            Cell c = cells[i];
+            WallLayoutEngine.Box box = plan.boxes[i];
+            if (box == null) {
+                c.root.setVisibility(View.GONE);
+                c.secondary = false;
+                continue;
             }
-        } else { // assignedCount == 3
-            if (row) {
-                cols = 3;
-                rows = 1;
-            } else {
-                cols = 2;
-                rows = 2;
-            }
+            c.secondary = box.secondary;
+            c.leftEdge = box.x == 0;
+            c.rightEdge = box.x + box.width == width;
+            c.bottomEdge = box.y + box.height == height;
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    Math.max(1, box.width), Math.max(1, box.height), Gravity.TOP | Gravity.LEFT);
+            lp.leftMargin = box.x;
+            lp.topMargin = box.y;
+            c.root.setLayoutParams(lp);
+            c.root.setVisibility(View.VISIBLE);
+            updateCellControls(c, box.width);
         }
-
-        // ⓪ 先把计数放宽成「超集」（列 4 / 行 2，即本应用可能出现的最大 start+span）。
-        //
-        // GridLayout 在下面两个入口上都会**同步**校验，而且方向相反：
-        //   setColumnCount / setRowCount : count >= 子项 spec 的 max(start + span)
-        //     → IllegalArgumentException: columnCount must be greater than or equal to the
-        //       maximum of all grid indices (and spans) defined in the LayoutParams of each child.
-        //       at GridLayout$Axis.setCount -> GridLayout.setColumnCount
-        //   View.setLayoutParams        : spec 的 start + span <= 当前 count
-        //     → IllegalArgumentException: row indices (start + span) mustn't exceed the row count.
-        //       at GridLayout.onSetLayoutParams -> GridLayout.checkLayoutParams
-        //   （以上两条都是真机 logcat 抓到的原始异常）
-        //
-        // 也就是说「先改 spec 再改计数」和「先改计数再改 spec」**都会撞**：
-        // 前者在 setLayoutParams 时被旧计数拦下，后者在 setCount 时被旧 spec 拦下。
-        // 唯一走得通的顺序是三步：放宽到超集 → 改 spec → 收紧到目标值。
-        grid.setColumnCount(MAX_CELLS);
-        grid.setRowCount(MAX_ROWS);
-
-        // ① 给**每一个**子项（含即将隐藏的）换 spec。
-        // 此时计数是超集，任何 spec 都能通过 setLayoutParams 的校验。
-        //
-        // 隐藏的格子也必须给 spec（不能留 null），且索引压到 0，
-        // 否则它们残留的旧 spec 会把后面收紧计数时的下限顶上去。
-        for (int i = 0; i < MAX_CELLS; i++) {
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.width = 0;
-            lp.height = 0;
-            int col = 0;
-            int colSpan = 1;
-            int rw = 0;
-            int rowSpan = 1;
-
-            boolean used = zoom ? (i == zoomed) : (!fill || i < assignedCount);
-            cells[i].root.setVisibility(used ? View.VISIBLE : View.GONE);
-
-            if (used) {
-                if (zoom) {
-                    // 独占 1×1，col/row 都取默认的 0 即可
-                } else if (!fill) {
-                    if (row) {
-                        col = i;
-                    } else {
-                        col = i % 2;
-                        rw = i / 2;
-                    }
-                } else if (assignedCount == 1) {
-                    // 1 路：独占全屏（col 0 / row 0）
-                } else if (assignedCount == 2) {
-                    // 2 路：屏宽就左右分栏，屏高就上下两行
-                    if (row || wide) col = i;
-                    else rw = i;
-                } else {
-                    // 3 路
-                    if (row) {
-                        col = i;                     // 一字排开三等分
-                    } else if (i == 0) {
-                        rowSpan = 2;                 // 一大：占左列整高
-                    } else {
-                        col = 1;                     // 两小：右列上下
-                        rw = i - 1;
-                    }
-                }
-            }
-
-            lp.columnSpec = GridLayout.spec(col, colSpan, 1f);
-            lp.rowSpec = GridLayout.spec(rw, rowSpan, 1f);
-            lp.setMargins(0, 0, 0, 0);
-            Cell cell = cells[i];
-            cell.leftEdge = used && col == 0;
-            cell.rightEdge = used && col + colSpan == cols;
-            cell.bottomEdge = used && rw + rowSpan == rows;
-            cell.root.setLayoutParams(lp);
-        }
-
-        // ② 收紧到目标计数。此时校验依据的是刚写好的新 spec，
-        //    而 cols/rows 就是按新 spec 的最大 start+span 算出来的，必然相等以上，不会抛。
-        grid.setColumnCount(cols);
-        grid.setRowCount(rows);
-        appliedCols = cols;
-        appliedRows = rows;
-        for (Cell c : cells) {
-            if (c != null && c.root.getVisibility() == View.VISIBLE)
-                updateCellControls(c, c.root.getWidth());
-        }
-
-        grid.requestLayout();
-        // 排布一变，"哪几格在最下排"就变了，控件抬升量得跟着重算
         applyCellChromeInsets();
         syncQuickButtons();
+        updateCellChrome();
     }
 
     /** 依据实际网格切换尺寸；不替换播放器、进度条或事件监听器。 */
@@ -4025,7 +3974,12 @@ public class MainActivity extends AppCompatActivity {
             toast("先选至少 1 个视频");
             return;
         }
-        final List<MediaItem> want = new ArrayList<>(picked.subList(0, Math.min(picked.size(), MAX_CELLS)));
+        final List<MediaItem> want = new ArrayList<>(picked);
+        final int request = ++prepareRequest;
+        if (want.size() > EXPERIMENT_LIMIT) {
+            toast("视频数量超出实验版安全范围");
+            return;
+        }
 
         if (!prefs.preflightCheck()) {
             enterPlayMode(want.size());
@@ -4045,6 +3999,7 @@ public class MainActivity extends AppCompatActivity {
             }
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                if (request != prepareRequest || playing || !want.equals(picked)) return;
                 if (isRisky(want)) {
                     confirmRiskyPlayback(want);
                 } else {
@@ -4055,7 +4010,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void enterPlayMode(int n) {
+        if (playing || n < 1 || n > picked.size() || n > EXPERIMENT_LIMIT) return;
+        ++prepareRequest;
         for (Cell c : cells) c.reset();
+        createPlaybackCells(n);
         zoomed = -1;                      // 新的一轮播放从正常排布开始
         // 单视频专属状态也清一遍，免得上一轮的 A-B 点/字幕串到这一轮
         abA = -1;
@@ -4063,7 +4021,7 @@ public class MainActivity extends AppCompatActivity {
         subCues.clear();
         subTexts.clear();
         subOn = false;
-        for (int i = 0; i < MAX_CELLS; i++) selectedAudioTrack[i] = -1;
+        for (int i = 0; i < cells.length; i++) selectedAudioTrack[i] = -1;
         resetWindowBrightness();
 
         assignedCount = n;
@@ -4089,7 +4047,7 @@ public class MainActivity extends AppCompatActivity {
             toast("点画面任意处唤出菜单，静置几秒自动收起");
         }
         Log.i(TAG, "开始播放 " + n + " 路，排布="
-                + (prefs.layoutMode() == Prefs.LAYOUT_ROW ? "1x4" : "2x2"));
+                + prefs.layoutMode());
     }
 
     // ------------------------------------------------------- 分辨率预检
@@ -4299,7 +4257,7 @@ public class MainActivity extends AppCompatActivity {
                 // 想反悔直接返回键关掉即可。
                 .setPositiveButton("继续播放", (d, w) -> {
                     rememberNoRemind(neverAsk.isChecked());
-                    enterPlayMode(items.size());
+                    if (items.equals(picked)) enterPlayMode(items.size());
                 })
                 .show();
     }
@@ -4327,24 +4285,28 @@ public class MainActivity extends AppCompatActivity {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("有一路解码失败")
                 .setMessage("第 " + (cellIndex + 1) + " 格起不来" + res + "。\n"
-                        + "现在还有 " + alive + " 路在播 —— 通常是把后两格的解码器让出去就能稳住。\n\n"
+                        + "现在还有 " + alive + " 路在播 —— 减少并发数量可能改善稳定性。\n\n"
                         + "要只保留前 2 路吗？")
                 .setPositiveButton("保留 2 路", (d, w) -> degradeTo(2))
-                .setNegativeButton("继续 4 路", null)
+                .setNegativeButton("保留当前布局", null)
                 .show();
     }
 
     private void degradeTo(int n) {
-        for (int i = n; i < MAX_CELLS; i++) {
+        for (int i = n; i < cells.length; i++) {
             cells[i].reset();
         }
-        assignedCount = Math.min(n, MAX_CELLS);
+        assignedCount = Math.min(n, cells.length);
+        focused = 0;
+        zoomed = -1;
+        for (int i = 0; i < displayOrder.length; i++) displayOrder[i] = i;
         applyLayoutMode(true);
         applyAudio();
         updateCellChrome();
     }
 
     private void exitPlayMode() {
+        ++prepareRequest;
         playing = false;
         zoomed = -1;
         stopAsr();
@@ -4364,6 +4326,13 @@ public class MainActivity extends AppCompatActivity {
         resetWindowBrightness();
         savePositions();                 // 必须在 reset() 之前 —— reset 会把 c.mp 置空
         for (Cell c : cells) c.reset();
+        grid.removeAllViews();
+        cells = new Cell[0];
+        displayOrder = new int[0];
+        selectedAudioTrack = new int[0];
+        wasPlayingBeforeZoom = new boolean[0];
+        assignedCount = 0;
+        appliedLayoutSig = "";
         applyKeepScreenOn();
         applyImmersive(false);
         playView.setVisibility(View.GONE);
@@ -4385,7 +4354,7 @@ public class MainActivity extends AppCompatActivity {
 
         c.stale = false;                      // 这一格重新启用
         c.vv.setOnPreparedListener(mp -> {
-            if (c.stale) {
+            if (c.stale || index >= cells.length || cells[index] != c) {
                 // 迟到的就绪回调：这一格在 prepare 期间已经被 reset 过了
                 // （用户退出了播放，或者换了别的视频）。
                 // 绝不能走下面的 start() —— 否则就是一个"看不见、也停不掉"的播放器。
@@ -4416,7 +4385,7 @@ public class MainActivity extends AppCompatActivity {
             }
 
             applyAudio();
-            if (prefs.autoPlay()) mpStart(c);
+            if (prefs.autoPlay() && (zoomed < 0 || zoomed == index)) mpStart(c);
             updateCellChrome();
             Log.i(TAG, "cell " + index + " 就绪: " + c.name + " dur=" + mpDuration(c));
             // 播放器到这一刻才算真的有了 —— 识别线程要等到这里才能起。
@@ -4509,7 +4478,7 @@ public class MainActivity extends AppCompatActivity {
     /** 音频策略：四路各自一条 AudioTrack，全部出声时交给系统混音。 */
     private void applyAudio() {
         int mode = prefs.audioMode();
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             Cell c = cells[i];
             if (c == null) continue;
             // 只有两档：全部出声 / 只让选中格出声（静音那档按需求砍掉了）
@@ -4535,17 +4504,18 @@ public class MainActivity extends AppCompatActivity {
         // 2 列以内每格够宽，四格都露出逐格控制条；1×4 / 1×3 时每格太窄，只给选中格。
         boolean wideEnough = appliedCols <= 2;
 
-        for (int i = 0; i < MAX_CELLS; i++) {
+        for (int i = 0; i < cells.length; i++) {
             Cell c = cells[i];
             if (c == null) continue;
             boolean hasVideo = c.mp != null;
             boolean paused = hasVideo && !mpIsPlaying(c);
 
-            c.sb.setVisibility((controlsVisible || alwaysSeek) && hasVideo ? View.VISIBLE : View.GONE);
+            c.sb.setVisibility(!c.secondary && (controlsVisible || alwaysSeek)
+                    && hasVideo ? View.VISIBLE : View.GONE);
             c.badge.setVisibility(controlsVisible || alwaysBadge ? View.VISIBLE : View.GONE);
-            c.nameLabel.setVisibility((controlsVisible || alwaysName) && !c.name.isEmpty()
+            c.nameLabel.setVisibility(!c.secondary && (controlsVisible || alwaysName) && !c.name.isEmpty()
                     ? View.VISIBLE : View.GONE);
-            c.ctrlStrip.setVisibility(controlsVisible && hasVideo && (wideEnough || i == focused)
+            c.ctrlStrip.setVisibility(!c.secondary && controlsVisible && hasVideo && (wideEnough || i == focused)
                     ? View.VISIBLE : View.GONE);
             // 「全屏/还原」跟着控制条显隐走（它是个操作，不是信息，不受"信息常显"设置影响）
             c.zoomButton.setVisibility(controlsVisible && hasVideo ? View.VISIBLE : View.GONE);
@@ -4621,7 +4591,7 @@ public class MainActivity extends AppCompatActivity {
         // 把播放头喂给识别线程 —— 它靠这个决定"领先多少"以及是否该 seek 重来
         if (asrWorker != null) {
             int ai = gestureCell();
-            if (ai >= 0 && ai < MAX_CELLS && cells[ai] != null && cells[ai].mp != null) {
+            if (ai >= 0 && ai < cells.length && cells[ai] != null && cells[ai].mp != null) {
                 asrWorker.onPlayhead(mpPosition(cells[ai]));
             }
         }
@@ -4830,7 +4800,7 @@ public class MainActivity extends AppCompatActivity {
                     break;
                 }
             }
-            if (picked.size() >= MAX_CELLS) break;
+            if (picked.size() >= EXPERIMENT_LIMIT) break;
         }
 
         if (!picked.isEmpty()) {
