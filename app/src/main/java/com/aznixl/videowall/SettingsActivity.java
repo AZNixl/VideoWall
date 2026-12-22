@@ -65,6 +65,11 @@ public class SettingsActivity extends AppCompatActivity {
 
     private float dp;
     private Prefs prefs;
+    private int page;
+    private boolean opened;
+    private static final String[] PAGES = {"设置", "布局与画面", "音频与混音", "播放与手势",
+            "媒体库与随机播放", "字幕与语音识别", "字幕翻译", "外观与主题", "关于与诊断"};
+    private static final String[] LAYOUTS = {"自适应宫格", "横向单排", "顶部＋主屏＋侧栏", "顶部固定＋等分宫格"};
     private LinearLayout container;
     private LinearLayout currentGroup;
     private int insetTop;
@@ -88,6 +93,8 @@ public class SettingsActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
         prefs = new Prefs(this);
+        page = getIntent().getIntExtra("settingsPage", 0);
+        if (page < 0 || page >= PAGES.length) page = 0;
         applyPalette();
         setContentView(buildUi());
     }
@@ -111,7 +118,10 @@ public class SettingsActivity extends AppCompatActivity {
         // 主题是在这一页改的；manifest 里声明了 uiMode，系统不会自动重建，所以自己来
         if (prefs.themeMode() != themeModeAtCreate) {
             recreate();
+            return;
         }
+        if (opened && page == 0) rebuildItems();
+        opened = true;
     }
 
     @Override
@@ -138,9 +148,9 @@ public class SettingsActivity extends AppCompatActivity {
                 t = legacyTop(insets);
                 b = legacyBottom(insets);
             }
-            if (t > insetTop || b > insetBottom) {
-                insetTop = Math.max(insetTop, t);
-                insetBottom = Math.max(insetBottom, b);
+            if (t != insetTop || b != insetBottom) {
+                insetTop = t;
+                insetBottom = b;
                 v.setPadding(0, insetTop, 0, 0);
                 if (container != null) {
                     container.setPadding(d(16), 0, d(16), insetBottom + d(24));
@@ -156,7 +166,9 @@ public class SettingsActivity extends AppCompatActivity {
 
         top.addView(WallUi.icon(this, R.drawable.ic_back,
                 TEXT_PRIMARY, "返回", v -> finish()));
-        TextView title = WallUi.title(this, "设置", TEXT_PRIMARY);
+        TextView title = WallUi.title(this, PAGES[page], TEXT_PRIMARY);
+        title.setTextSize(22);
+        title.setMaxLines(2);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         col.addView(top);
 
@@ -184,22 +196,103 @@ public class SettingsActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------- 条目清单
 
-    private void buildItems() {
-        section("外观");
+    private void category(int index, String summary) {
+        action(PAGES[index], summary, () -> startActivity(
+                new Intent(this, SettingsActivity.class).putExtra("settingsPage", index)));
+    }
 
-        choice("主题", "选择应用的外观，播放控制层始终使用深色",
-                new String[]{"跟随系统", "亮色", "暗色"},
-                prefs.themeMode(),
-                v -> {
-                    prefs.setThemeMode(v);
-                    AppCompatDelegate.setDefaultNightMode(App.nightModeOf(v));
-                    // 延到下一轮再重建：此刻单选框还没 dismiss，直接重建会让对话框挂在已销毁的 Activity 上。
-                    // 之所以要手动重建，是因为 manifest 里为了不打断播放而声明了 uiMode，
-                    // AppCompat 就不会自己重建了。
-                    ui.post(this::recreate);
+    private void settingsHome() {
+        section("常用设置");
+        switchItem("自动播放", null,
+                prefs.autoPlay(), prefs::setAutoPlay);
+
+        switchItem("单个视频循环播放", "每路视频结束后独立重新播放",
+                prefs.loopEach(), prefs::setLoopEach);
+
+        switchItem("播放中保持屏幕常亮", null,
+                prefs.keepScreenOn(), prefs::setKeepScreenOn);
+
+        switchItem("记住选片和上次视频墙", "保存选片、各路进度、画面与排列；关闭后清除上次视频墙记录",
+                prefs.rememberPick(), enabled -> {
+                    prefs.setRememberPick(enabled);
+                    if (!enabled) { WallSession.clear(this); prefs.setPickedIds(""); }
                 });
 
-        section("排布与显示");
+        section("播放与控制");
+        category(1, LAYOUTS[prefs.layoutMode()] + " · " + Prefs.PICTURE_NAMES[prefs.pictureMode()]);
+        category(2, Prefs.AUDIO_NAMES[prefs.audioMode()] + " · 背景 " + prefs.backgroundLevel()
+                + "% · 渐变 " + prefs.fadeMs() + " ms");
+        category(3, (prefs.startMode() == Prefs.START_RESUME ? "继续播放" : "从头播放")
+                + " · 长按 " + Prefs.BOOSTS[prefs.boostIndex()] + "×");
+        category(4, "随机来源：" + Prefs.RANDOM_NAMES[prefs.randomSource()]);
+        section("字幕与智能功能");
+        category(5, (prefs.asrEnabled() ? "实时字幕已开启" : "实时字幕已关闭") + " · 模型管理");
+        category(6, prefs.asrTranslateMode() == Prefs.TR_LOCAL ? "本地模型"
+                : prefs.asrTranslateMode() == Prefs.TR_API ? "在线接口"
+                : prefs.asrTranslateMode() == 0 ? "显示原文" : "离线英文翻译");
+        section("系统与帮助");
+        category(7, prefs.themeMode() == Prefs.THEME_LIGHT ? "亮色"
+                : prefs.themeMode() == Prefs.THEME_DARK ? "暗色" : "跟随系统");
+        category(8, "VideoWall " + versionLine() + " · 使用指引与解码能力");
+    }
+
+    private void slider(String label, int maximum, int step, int initial, String unit, OnInt save) {
+        LinearLayout line = row(label, null);
+        TextView value = new TextView(this);
+        value.setTextSize(17);
+        value.setTextColor(VALUE);
+        value.setText(initial + unit);
+        line.addView(value);
+        android.widget.SeekBar bar = new android.widget.SeekBar(this);
+        bar.setMax(maximum / step);
+        bar.setProgress(initial / step);
+        bar.setContentDescription(label);
+        bar.setPadding(d(22), 0, d(22), d(8));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(VALUE));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(VALUE));
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(android.widget.SeekBar v, int n, boolean user) {
+                value.setText((n * step) + unit);
+                if (user) save.apply(n * step);
+            }
+            public void onStartTrackingTouch(android.widget.SeekBar v) {}
+            public void onStopTrackingTouch(android.widget.SeekBar v) {}
+        });
+        currentGroup.addView(bar, new LinearLayout.LayoutParams(-1, d(48)));
+    }
+
+    private void audioSettings() {
+        section("声音分配");
+        choice("音频模式", "播放时轻点扬声器切换模式，长按调节每一路", Prefs.AUDIO_NAMES,
+                prefs.audioMode(), prefs::setAudioMode);
+        slider("焦点增强 · 背景音量", 100, 1, prefs.backgroundLevel(), "%", prefs::setBackgroundLevel);
+        slider("音量渐变时长", 1000, 50, prefs.fadeMs(), " ms", prefs::setFadeMs);
+        section("使用说明");
+        row("焦点增强", "轻点画面切换主声音，其他窗口按背景音量播放。渐变设为 0 可立即切换。");
+        row("自定义混音", "每路独立调节。单路静音在各模式下均有效；全部静音时调节滑条不会解除静音。");
+        row("视频墙恢复", "恢复上次视频墙会读取当时的混音和模式，但不会解除当前的全部静音。");
+    }
+
+    private void buildItems() {
+        switch (page) {
+            case 1: layoutSettings(); break;
+            case 2: audioSettings(); break;
+            case 3: playbackSettings(); break;
+            case 4: librarySettings(); break;
+            case 5: recognitionSettings(); break;
+            case 6: translationSettings(); break;
+            case 7: appearanceSettings(); break;
+            case 8: aboutSettings(); break;
+            default: settingsHome();
+        }
+    }
+
+    private void layoutSettings() {
+        section("窗口与画面");
+        choice("默认画面比例", "新视频使用此比例，恢复视频墙时保留原画面",
+                Prefs.PICTURE_NAMES, prefs.pictureMode(), prefs::setPictureMode);
+        switchItem("显示分隔把手", "随播放控件显示，双击把手重置对应方向",
+                prefs.showHandles(), prefs::setShowHandles);
 
         choice("排布模式", "顶部优先放横屏视频；下方可选等分宫格或主屏加侧栏",
                 new String[]{"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格"},
@@ -212,6 +305,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchItem("起播前检查分辨率", "播放 4K 或多路 2K 视频前提示解码性能风险",
                 prefs.preflightCheck(), prefs::setPreflightCheck);
 
+        section("播放控件");
         switchItem("播放时一直显示进度条", "关掉则只在唤出控制条时显示",
                 prefs.showSeekBar(), prefs::setShowSeekBar);
 
@@ -225,14 +319,9 @@ public class SettingsActivity extends AppCompatActivity {
                 new String[]{"从不", "2 秒", "4 秒", "8 秒"},
                 indexOfTimeout(prefs.hideTimeout()),
                 v -> prefs.setHideTimeout(Prefs.HIDE_TIMEOUTS[v]));
+    }
 
-        section("音频");
-
-        choice("音频模式", audioHint(),
-                new String[]{"全部视频同时出声", "只让选中格出声"},
-                prefs.audioMode(),
-                prefs::setAudioMode);
-
+    private void playbackSettings() {
         section("播放行为");
 
         choice("开始播放时", "可为每个视频单独记忆播放位置",
@@ -240,25 +329,52 @@ public class SettingsActivity extends AppCompatActivity {
                 prefs.startMode(),
                 prefs::setStartMode);
 
-        action("清除已记住的播放进度", "清除所有视频的播放位置记录",
+        action("清除已记住的播放进度", "仅清除单片续播位置，不影响上次视频墙",
                 () -> {
                     prefs.setResumePositions("");
                     toast("已清除记下的播放进度");
                     rebuildItems();
                 });
 
-        switchItem("自动播放", null,
-                prefs.autoPlay(), prefs::setAutoPlay);
+        section("手势");
+        choice("长按临时倍速", "松手后恢复原速", new String[]{"1.5×","2×","2.5×","3×"},
+                prefs.boostIndex(), prefs::setBoostIndex);
+        row("画面操作", "上下换片，左右调进度。双指缩放、平移，双指轻点复位。");
+        row("窗口操作", "多路双击放大或还原；长按编号拖动交换。长按布局按钮管理窗口。");
+        section("上次视频墙");
+        action("清除视频墙记录", "保留收藏、原始选片与单片续播记录", () ->
+                new MaterialAlertDialogBuilder(this).setTitle("清除上次视频墙？")
+                        .setPositiveButton("清除", (dialog, which) -> {
+                            WallSession.clear(this);
+                            toast("已清除上次视频墙");
+                        }).setNegativeButton("取消", null).show());
+    }
 
-        switchItem("单个视频循环播放", "每路视频结束后独立重新播放",
-                prefs.loopEach(), prefs::setLoopEach);
+    private void librarySettings() {
+        section("媒体库");
 
-        switchItem("播放中保持屏幕常亮", null,
-                prefs.keepScreenOn(), prefs::setKeepScreenOn);
+        switchItem("列表显示缩略图", "关掉可加快大媒体库的打开速度",
+                prefs.showThumbnails(), prefs::setShowThumbnails);
 
-        switchItem("记住选片和上次视频墙", "保存选片、各路进度、画面与排列；关闭后清除上次视频墙记录",
-                prefs.rememberPick(), prefs::setRememberPick);
+        foldersExclusionItem();
 
+        choice("文件夹排序", null,
+                new String[]{"按视频数量", "按名称"},
+                prefs.folderSort(),
+                prefs::setFolderSort);
+
+        choice("视频排序", null,
+                new String[]{"按修改时间", "按名称", "按时长", "按大小"},
+                prefs.videoSort(),
+                prefs::setVideoSort);
+        section("新视频墙的随机设置");
+        choice("默认随机来源", "不改变已保存的会话", Prefs.RANDOM_NAMES,
+                prefs.randomSource(), prefs::setRandomSource);
+        switchItem("随机起播位置", "仅对随机刷新生效，短于 10 秒从头播放",
+                prefs.randomPosition(), prefs::setRandomPosition);
+    }
+
+    private void recognitionSettings() {
         section("语音识别");
 
         switchItem("启用实时字幕",
@@ -295,6 +411,29 @@ public class SettingsActivity extends AppCompatActivity {
                     AsrWorker.releaseAll();
                 });
 
+        section("模型与性能");
+        choice("推理线程数", "适当减少线程可降低处理器负载",
+                ASR_THREADS, asrThreadIndex(), i -> prefs.setAsrThreads(Integer.parseInt(ASR_THREADS[i])));
+
+        action("导入模型文件", "支持导入 .bin 识别模型及 .gguf 翻译模型",
+                this::pickModelFiles);
+
+        action("复制模型目录路径", AsrModels.rootDir(this).getAbsolutePath(),
+                () -> copyToClipboard(AsrModels.rootDir(this).getAbsolutePath()));
+
+        section("推荐识别模型");
+        for (AsrModels.Rec rec : AsrModels.RECOMMENDED) {
+            LinearLayout r = row(rec.label, rec.size + " · " + rec.note);
+            TextView arrow = new TextView(this);
+            arrow.setText("  ›");
+            arrow.setTextColor(MUTED);
+            arrow.setTextSize(15);
+            r.addView(arrow);
+            r.setOnClickListener(v -> openUrl(rec.url));
+        }
+    }
+
+    private void translationSettings() {
         section("字幕翻译");
         choice("翻译方式",
                 "英文使用离线识别引擎，中文支持在线接口或本地模型",
@@ -378,45 +517,25 @@ public class SettingsActivity extends AppCompatActivity {
             }
 
         }
+    }
 
-        section("模型与性能");
-        choice("推理线程数", "适当减少线程可降低处理器负载",
-                ASR_THREADS, asrThreadIndex(), i -> prefs.setAsrThreads(Integer.parseInt(ASR_THREADS[i])));
+    private void appearanceSettings() {
+        section("外观");
 
-        action("导入模型文件", "支持导入 .bin 识别模型及 .gguf 翻译模型",
-                this::pickModelFiles);
+        choice("主题", "选择应用的外观，播放控制层始终使用深色",
+                new String[]{"跟随系统", "亮色", "暗色"},
+                prefs.themeMode(),
+                v -> {
+                    prefs.setThemeMode(v);
+                    AppCompatDelegate.setDefaultNightMode(App.nightModeOf(v));
+                    // 延到下一轮再重建：此刻单选框还没 dismiss，直接重建会让对话框挂在已销毁的 Activity 上。
+                    // 之所以要手动重建，是因为 manifest 里为了不打断播放而声明了 uiMode，
+                    // AppCompat 就不会自己重建了。
+                    ui.post(this::recreate);
+                });
+    }
 
-        action("复制模型目录路径", AsrModels.rootDir(this).getAbsolutePath(),
-                () -> copyToClipboard(AsrModels.rootDir(this).getAbsolutePath()));
-
-        section("推荐识别模型");
-        for (AsrModels.Rec rec : AsrModels.RECOMMENDED) {
-            LinearLayout r = row(rec.label, rec.size + " · " + rec.note);
-            TextView arrow = new TextView(this);
-            arrow.setText("  ›");
-            arrow.setTextColor(MUTED);
-            arrow.setTextSize(15);
-            r.addView(arrow);
-            r.setOnClickListener(v -> openUrl(rec.url));
-        }
-
-        section("媒体库");
-
-        switchItem("列表显示缩略图", "关掉可加快大媒体库的打开速度",
-                prefs.showThumbnails(), prefs::setShowThumbnails);
-
-        foldersExclusionItem();
-
-        choice("文件夹排序", null,
-                new String[]{"按视频数量", "按名称"},
-                prefs.folderSort(),
-                prefs::setFolderSort);
-
-        choice("视频排序", null,
-                new String[]{"按修改时间", "按名称", "按时长", "按大小"},
-                prefs.videoSort(),
-                prefs::setVideoSort);
-
+    private void aboutSettings() {
         section("关于");
 
         action("关于本应用", "作者、版本、包名与说明", this::showAbout);
@@ -476,7 +595,7 @@ public class SettingsActivity extends AppCompatActivity {
                                 + "　Apache License 2.0 —— 提供 Material 3 主题、组件样式、\n"
                                 + "　点击涟漪反馈，以及明暗两套配色（DayNight）的切换能力。\n\n"
                                 + "· AndroidX SwipeRefreshLayout 1.1.0（Apache 2.0）\n· whisper.cpp（本地语音识别）\n· llama.cpp（本地翻译）\n\n平台组件：\n"
-                                + "· 视频解码与渲染　android.media.MediaPlayer / android.widget.VideoView\n"
+                                + "· 视频解码与渲染　android.media.MediaPlayer / android.view.TextureView\n"
                                 + "· 媒体库读取　　　android.provider.MediaStore\n"
                                 + "· 偏好存储　　　　android.content.SharedPreferences\n"
                                 + "· 图标　　　　　　自行绘制（矢量 + tools/make_icon.py 生成的位图）\n\n"
@@ -491,12 +610,6 @@ public class SettingsActivity extends AppCompatActivity {
                                 + "　第 2.2.7.1 节与 MEDIA_PERFORMANCE_CLASS 补充文档。")
                 .setPositiveButton("关闭", null)
                 .show();
-    }
-
-    private String audioHint() {
-        return prefs.audioMode() == Prefs.AUDIO_FOCUS
-                ? "只让当前选中格出声，其余静音"
-                : "所有视频同时出声，由系统混音";
     }
 
     private static int indexOfTimeout(int ms) {
@@ -644,7 +757,7 @@ public class SettingsActivity extends AppCompatActivity {
     private void section(String text) {
         TextView heading = new TextView(this);
         heading.setText(text);
-        heading.setTextSize(15);
+        heading.setTextSize(16);
         heading.setTextColor(SECTION);
         heading.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -683,13 +796,13 @@ public class SettingsActivity extends AppCompatActivity {
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextColor(TEXT_PRIMARY);
-        t.setTextSize(WallUi.BODY);
+        t.setTextSize(17);
         col.addView(t);
         if (desc != null && !desc.isEmpty()) {
             TextView detail = new TextView(this);
             detail.setText(desc);
             detail.setTextColor(MUTED);
-            detail.setTextSize(WallUi.CAPTION);
+            detail.setTextSize(15);
             detail.setLineSpacing(d(2), 1f);
             detail.setPadding(0, d(5), 0, 0);
             col.addView(detail);
@@ -877,6 +990,14 @@ public class SettingsActivity extends AppCompatActivity {
     private void switchItem(String title, String desc, boolean value, OnBool onChange) {
         LinearLayout r = row(title, desc);
         MaterialSwitch sw = new MaterialSwitch(this);
+        sw.setSwitchMinWidth(d(58));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        boolean dark = Color.red(BG) < 128;
+        sw.setTrackTintList(new android.content.res.ColorStateList(states,
+                new int[]{dark ? 0xFF44C69D : 0xFF008452, dark ? 0xFF526174 : 0xFFCDD5E1}));
+        sw.setThumbTintList(new android.content.res.ColorStateList(states,
+                new int[]{dark ? 0xFF102B24 : Color.WHITE, dark ? 0xFFF1F5F9 : 0xFF475569}));
+        sw.setContentDescription(title);
         sw.setChecked(value);
         sw.setOnCheckedChangeListener((CompoundButton b, boolean checked) -> onChange.apply(checked));
         r.addView(sw);
@@ -889,7 +1010,10 @@ public class SettingsActivity extends AppCompatActivity {
         value.setTextColor(VALUE);
         value.setTextSize(14);
         value.setMaxWidth(d(120));
-        value.setMaxLines(2);
+        value.setTextSize(15);
+        value.setPadding(d(8), d(6), d(8), d(6));
+        value.setBackground(WallUi.surface(this, Palette.of(this).chip, 9));
+        value.setMaxLines(3);
         value.setEllipsize(android.text.TextUtils.TruncateAt.END);
         final int[] selected = {Math.max(0, Math.min(index, options.length - 1))};
         value.setText(options[selected[0]]);
@@ -917,8 +1041,8 @@ public class SettingsActivity extends AppCompatActivity {
         LinearLayout item = row(title, desc);
         TextView arrow = new TextView(this);
         arrow.setText("›");
-        arrow.setTextColor(MUTED);
-        arrow.setTextSize(16);
+        arrow.setTextColor(VALUE);
+        arrow.setTextSize(24);
         item.addView(arrow);
         item.setOnClickListener(v -> r.run());
     }
@@ -928,7 +1052,7 @@ public class SettingsActivity extends AppCompatActivity {
         TextView v = new TextView(this);
         v.setText(value);
         v.setTextColor(MUTED);
-        v.setTextSize(12);
+        v.setTextSize(15);
         r.addView(v);
     }
 

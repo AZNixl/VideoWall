@@ -298,6 +298,7 @@ public class MainActivity extends AppCompatActivity {
     // ------------------------------------------------------------------ 模型
 
     private class Cell {
+        final WallAudioController channel = new WallAudioController();
         FrameLayout root;
         // 显示槽位可变，播放器身份与 Cell 对象绑定。
         int slot = -1;
@@ -345,6 +346,7 @@ public class MainActivity extends AppCompatActivity {
         boolean shuffleLocked, randomStart, preservePause;
 
         void reset() {
+            channel.detach();
             if (gestures != null) gestures.cancel();
             // 先使旧回调失效，再停止并释放本格的播放器。
             stale = true;
@@ -607,13 +609,18 @@ public class MainActivity extends AppCompatActivity {
             if (c.current==null) return;
             if (c.restored!=null) {
                 c.restored.locked=c.shuffleLocked;
+                c.restored.level=c.channel.level;
+                c.restored.audible=c.channel.audible;
                 wall.rows.add(c.restored);
                 continue;
             }
             boolean running=mpIsPlaying(c) || (i!=zoomed && wasPlayingBeforeZoom[i]);
             if (c.mp==null && !c.stale)
                 running=!c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay());
-            wall.rows.add(new WallSession.Row(c.current,mpPosition(c),running,c.shuffleLocked,c.vv));
+            WallSession.Row row = new WallSession.Row(c.current,mpPosition(c),running,c.shuffleLocked,c.vv);
+            row.level = c.channel.level;
+            row.audible = c.channel.audible;
+            wall.rows.add(row);
         }
         wall.save(this);
     }
@@ -694,6 +701,7 @@ public class MainActivity extends AppCompatActivity {
         for (Cell c : cells) {
             if (c != null) {
                 try {
+                    c.channel.detach();
                     c.vv.stopPlayback();
                 } catch (Throwable ignored) {
                 }
@@ -2392,16 +2400,11 @@ public class MainActivity extends AppCompatActivity {
         });
         keys.addView(layoutButton);
 
-        // 音频切换：只有两档（全部 / 单路）—— 静音那一档去掉了，按需求砍的
-        audioButton = pillIconFlat(R.drawable.ic_volume_up, v -> {
-            int next = prefs.audioMode() == Prefs.AUDIO_ALL ? Prefs.AUDIO_FOCUS : Prefs.AUDIO_ALL;
-            prefs.setAudioMode(next);
-            applyAudio();
-            syncQuickButtons();
-            showControls();
-            if (next == Prefs.AUDIO_FOCUS) {
-                toast("单路：点哪一格，哪一格出声");
-            }
+        // 单击选择模式，长按打开逐路混音，不改变系统媒体音量。
+        audioButton = pillIconFlat(R.drawable.ic_volume_up, v -> chooseAudioMode(null));
+        audioButton.setOnLongClickListener(v -> {
+            showAudioMixer();
+            return true;
         });
         keys.addView(audioButton);
 
@@ -2673,6 +2676,7 @@ public class MainActivity extends AppCompatActivity {
             // MediaPlayer 进入 Error 态后，isPlaying()/getCurrentPosition() 全部抛
             // IllegalStateException；而 ticker 每 400ms 就会遍历 4 格摸一遍，
             // 不断开的话这一格会把另外 3 格也一起炸掉。
+            c.channel.detach();
             c.mp = null;
             c.stale = true;
             c.boostOwner = null;
@@ -2862,9 +2866,10 @@ public class MainActivity extends AppCompatActivity {
             if (!(original > 0f) || Float.isInfinite(original)) return false;
             if (!player.isPlaying()) return false;
             c.previousSpeed = original;
-            player.setPlaybackParams(params.setSpeed(2f));
+            float boost = Prefs.BOOSTS[prefs.boostIndex()];
+            player.setPlaybackParams(params.setSpeed(boost));
             c.boostOwner = player;
-            showCellGestureTip(c, "▶▶  2.0×");
+            showCellGestureTip(c, "▶▶  " + boost + "×");
             return true;
         } catch (RuntimeException ex) {
             Log.w(TAG, "当前视频不支持临时倍速", ex);
@@ -3052,6 +3057,7 @@ public class MainActivity extends AppCompatActivity {
         Cell fresh = new Cell();
         fresh.resumeAfterSwipe = mpIsPlaying(old);
         fresh.shuffleLocked = old.shuffleLocked;
+        fresh.channel.copyLevels(old.channel);
         fresh.randomStart = randomPosition;
         fresh.preservePause = batch && old.mp != null && !fresh.resumeAfterSwipe;
         fresh.root = cellView(fresh, index);
@@ -3103,10 +3109,13 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean changed = focused != index;
         focused = index;
-        if (changed && prefs.audioMode() == Prefs.AUDIO_FOCUS) applyAudio(false);
+        if (changed) {
+            applyAudio(false);
+            scheduleWallSave();
+        }
         showControls();        // 每次交互都重置自动隐藏计时
         if (changed && prefs.audioMode() == Prefs.AUDIO_FOCUS) {
-            toast("第 " + (index + 1) + " 格出声");
+            toast("第 " + (index + 1) + (cells[index].channel.level == 0 ? " 路已静音" : " 路独听"));
         }
     }
 
@@ -4694,10 +4703,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void syncQuickButtons() {
         if (audioButton != null) {
-            audioButton.setContentDescription(prefs.audioMode() == Prefs.AUDIO_ALL
-                    ? "当前全部出声，切换到单路音频" : "当前单路音频，切换到全部出声");
-            audioButton.setImageResource(prefs.audioMode() == Prefs.AUDIO_ALL
-                    ? R.drawable.ic_volume_up : R.drawable.ic_headset);
+            int mode = prefs.audioMode();
+            audioButton.setContentDescription(Prefs.AUDIO_NAMES[mode] + "，点击切换，长按混音");
+            audioButton.setImageResource(mode == Prefs.AUDIO_FOCUS || mode == Prefs.AUDIO_DUCK
+                    ? R.drawable.ic_headset : R.drawable.ic_volume_up);
+            audioButton.setAlpha(mode == Prefs.AUDIO_MUTE ? .45f : 1f);
+            audioButton.setColorFilter(mode == Prefs.AUDIO_MUTE ? PlayerUi.ERROR
+                    : mode == Prefs.AUDIO_MIX || mode == Prefs.AUDIO_DUCK ? PlayerUi.FOCUS : Color.WHITE);
         }
         if (layoutButton != null) {
             layoutButton.setImageResource(prefs.layoutMode() == Prefs.LAYOUT_ROW
@@ -4769,6 +4781,10 @@ public class MainActivity extends AppCompatActivity {
         recentWall.clear();
         dividers.clearLayout();
         createPlaybackCells(n,sources);
+        if (saved == null) {
+            shuffleMode = prefs.randomSource();
+            shufflePosition = prefs.randomPosition();
+        }
         zoomed = -1;                      // 新的一轮播放从正常排布开始
         // 单视频专属状态也清一遍，免得上一轮的 A-B 点/字幕串到这一轮
         abA = -1;
@@ -4783,7 +4799,8 @@ public class MainActivity extends AppCompatActivity {
         focused = 0;
         if (saved!=null) {
             prefs.setLayoutMode(saved.layout);
-            prefs.setAudioMode(saved.audio);
+            // 用户在设置页主动选择的全局静音不被旧会话解除。
+            if (prefs.audioMode() != Prefs.AUDIO_MUTE) prefs.setAudioMode(saved.audio);
             prefs.setFillScreen(saved.fill);
             shuffleMode=saved.shuffle;
             shufflePosition=saved.random;
@@ -4799,6 +4816,8 @@ public class MainActivity extends AppCompatActivity {
             if (saved!=null) {
                 c.restored=saved.rows.get(kept.get(i));
                 c.shuffleLocked=c.restored.locked;
+                c.channel.level=c.restored.level;
+                c.channel.audible=c.restored.audible;
                 c.preservePause=!c.restored.running;
                 c.resumeAfterSwipe=c.restored.running;
             }
@@ -5798,6 +5817,7 @@ public class MainActivity extends AppCompatActivity {
             hideCellGestureTip(c);
         });
         c.vv.setVideoURI(it.uri());
+        if (c.restored == null) c.vv.setMode(prefs.pictureMode());
         if (c.restored!=null)
             c.vv.restorePicture(c.restored.mode,c.restored.scale,c.restored.x,c.restored.y);
     }
@@ -5868,14 +5888,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void mpVolume(Cell c, float v) {
-        if (c == null || c.mp == null) return;
-        try {
-            c.mp.setVolume(v, v);
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void mpSetLooping(Cell c, boolean loop) {
         if (c == null || c.mp == null) return;
         try {
@@ -5884,22 +5896,185 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** 音频策略：四路各自一条 AudioTrack，全部出声时交给系统混音。 */
     private void applyAudio() {
         applyAudio(true);
     }
 
     private void applyAudio(boolean refresh) {
+        updateChannelGains(prefs.fadeMs());
+        if (refresh) updateCellChrome();
+    }
+
+    private void updateChannelGains(int fadeMs) {
         int mode = prefs.audioMode();
-        for (int i = 0; i < cells.length; i++) {
+        int background = prefs.backgroundLevel();
+        for (int i = 0; i < assignedCount && i < cells.length; i++) {
             Cell c = cells[i];
             if (c == null) continue;
-            // 只有两档：全部出声 / 只让选中格出声（静音那档按需求砍掉了）
-            float v = (mode == Prefs.AUDIO_FOCUS) ? ((i == focused) ? 1f : 0f) : 1f;
-            mpVolume(c, v);
+            boolean hidden = zoomed >= 0 && zoomed != i;
+            float gain = WallAudioController.gain(mode, c.channel.level,
+                    focused == i, hidden, background);
+            boolean immediate = hidden || c.channel.level == 0 || mode == Prefs.AUDIO_MUTE;
+            c.channel.apply(c.mp, gain, immediate ? 0 : fadeMs);
         }
-        // 选中格的强调边框要跟着"控制条显不显示"一起变，统一在 updateCellChrome 里画
-        if (refresh) updateCellChrome();
+    }
+
+    private void setWallAudioMode(int mode) {
+        if (!playing) return;
+        prefs.setAudioMode(mode);
+        applyAudio(false);
+        syncQuickButtons();
+        showControls();
+        scheduleWallSave();
+    }
+
+    private void chooseAudioMode(Runnable changed) {
+        if (!playing) return;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("音频模式")
+                .setSingleChoiceItems(Prefs.AUDIO_NAMES, prefs.audioMode(), (dialog, which) -> {
+                    dialog.dismiss();
+                    if (!playing) return;
+                    setWallAudioMode(which);
+                    if (changed != null) changed.run();
+                    else flashHud(Prefs.AUDIO_NAMES[which]);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private TextView mixerText(String label, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        return t;
+    }
+
+    private void showAudioMixer() {
+        if (!playing || assignedCount == 0) return;
+        finishZoomWork();
+        cancelPlayerGestures();
+        final Cell[] session = cells;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(d(18), d(8), d(18), d(8));
+        TextView modeButton = mixerText("", 17, ACCENT);
+        modeButton.setGravity(Gravity.CENTER);
+        modeButton.setMinHeight(d(50));
+        modeButton.setBackground(WallUi.ripple(this, CHIP, 12, ACCENT));
+        box.addView(modeButton, new LinearLayout.LayoutParams(-1, -2));
+        TextView hint = mixerText("选择自定义混音后调节各路音量。全部静音时可预调，切换模式才会出声。", 14, MUTED);
+        hint.setPadding(0, d(10), 0, d(8));
+        box.addView(hint);
+        List<SeekBar> sliders = new ArrayList<>();
+        Runnable updateMode = () -> {
+            int mode = prefs.audioMode();
+            modeButton.setText("音频模式：" + Prefs.AUDIO_NAMES[mode] + "  ▾");
+            for (SeekBar bar : sliders) {
+                boolean editable = mode == Prefs.AUDIO_MIX || mode == Prefs.AUDIO_MUTE;
+                bar.setEnabled(editable);
+                bar.setAlpha(editable ? 1f : .4f);
+            }
+        };
+        updateMode.run();
+        modeButton.setOnClickListener(v -> chooseAudioMode(updateMode));
+        List<Runnable> refreshRows = new ArrayList<>();
+        for (int i = 0; i < assignedCount; i++) {
+            final Cell c = cells[i];
+            if (c == null || c.current == null) continue;
+            final int index = i;
+            TextView label = mixerText((i + 1) + "  " + (i == focused ? "当前 · " : "") + c.name,
+                    16, i == focused ? ACCENT : TEXT_PRIMARY);
+            label.setMaxLines(2);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            label.setPadding(0, d(12), 0, d(2));
+            box.addView(label);
+            LinearLayout line = new LinearLayout(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            TextView mute = mixerText("", 15, ACCENT);
+            mute.setGravity(Gravity.CENTER);
+            mute.setBackground(WallUi.ripple(this, CHIP, 10, ACCENT));
+            line.addView(mute, new LinearLayout.LayoutParams(d(58), d(48)));
+            SeekBar slider = new SeekBar(this);
+            slider.setMax(100);
+            sliders.add(slider);
+            slider.setContentDescription("第 " + (i + 1) + " 路混音音量");
+            slider.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+            slider.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+            line.addView(slider, new LinearLayout.LayoutParams(0, d(52), 1f));
+            TextView value = mixerText("", 16, TEXT_PRIMARY);
+            value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            line.addView(value, new LinearLayout.LayoutParams(d(55), -2));
+            box.addView(line);
+            Runnable refreshRow = () -> {
+                int level = c.channel.level;
+                if (slider.getProgress() != level) slider.setProgress(level);
+                value.setText(level + "%");
+                mute.setText(level == 0 ? "恢复" : "静音");
+                mute.setTextColor(level == 0 ? WARN : ACCENT);
+                mute.setContentDescription("第 " + (index + 1) + " 路"
+                        + (level == 0 ? "恢复音量" : "静音"));
+            };
+            refreshRows.add(refreshRow);
+            refreshRow.run();
+            Runnable apply = () -> {
+                if (!playing || cells != session || cells[index] != c) return;
+                updateChannelGains(0);
+                updateMode.run();
+                refreshRow.run();
+                scheduleWallSave();
+            };
+            mute.setOnClickListener(v -> {
+                if (!playing || cells != session || cells[index] != c) return;
+                c.channel.level(c.channel.level == 0 ? c.channel.audible : 0);
+                apply.run();
+            });
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
+                    if (!user || !playing || cells != session || cells[index] != c) return;
+                    if (prefs.audioMode() != Prefs.AUDIO_MUTE && prefs.audioMode() != Prefs.AUDIO_MIX)
+                        return;
+                    c.channel.level(progress);
+                    apply.run();
+                }
+                @Override public void onStartTrackingTouch(SeekBar bar) {}
+                @Override public void onStopTrackingTouch(SeekBar bar) { scheduleWallSave(); }
+            });
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle("多路音频 · " + assignedCount + " 路")
+                .setView(scroll)
+                .setNeutralButton("全部静音", null)
+                .setNegativeButton("重置非静音", null)
+                .setPositiveButton("完成", null)
+                .create();
+        updateMode.run();
+        dialog.setOnDismissListener(d -> {
+            if (playing && !isDestroyed()) {
+                showControls();
+                scheduleWallSave();
+            }
+        });
+        dialog.show();
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            if (!playing || cells != session) return;
+            setWallAudioMode(Prefs.AUDIO_MUTE);
+            updateMode.run();
+        });
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            if (!playing || cells != session) return;
+            for (int i = 0; i < assignedCount; i++) {
+                WallAudioController channel = cells[i].channel;
+                if (channel.level != 0) channel.level(100);
+            }
+            for (Runnable refresh : refreshRows) refresh.run();
+            applyAudio(false);
+            scheduleWallSave();
+        });
     }
 
     /**
@@ -6022,7 +6197,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showControls() {
-        dividers.setVisibility(View.VISIBLE);
+        dividers.setVisibility(prefs.showHandles() ? View.VISIBLE : View.GONE);
         controlsVisible = true;
         topBar.animate().cancel();
         topBar.setVisibility(View.VISIBLE);

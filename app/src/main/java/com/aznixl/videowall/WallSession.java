@@ -9,6 +9,7 @@ final class WallSession {
     static final class Row {
         long id, added, bytes;
         int position, mode;
+        int level=100, audible=100;
         boolean running, locked;
         float scale, x, y;
 
@@ -19,6 +20,8 @@ final class WallSession {
         }
 
         Row(JSONObject o) throws JSONException {
+            level=Math.max(0,Math.min(100,o.optInt("level",100)));
+            audible=Math.max(1,Math.min(100,o.optInt("audible",100)));
             id=o.getLong("id"); added=o.getLong("added"); bytes=o.getLong("bytes");
             position=Math.max(0,o.getInt("ms")); mode=o.getInt("mode");
             running=o.getBoolean("play"); locked=o.getBoolean("lock");
@@ -33,6 +36,7 @@ final class WallSession {
 
         JSONObject json() throws JSONException {
             return new JSONObject().put("id",id).put("added",added).put("bytes",bytes)
+                    .put("level",level).put("audible",audible)
                     .put("ms",position).put("mode",mode).put("play",running).put("lock",locked)
                     .put("scale",scale).put("x",x).put("y",y);
         }
@@ -95,7 +99,7 @@ final class WallSession {
             s.manual=o.getBoolean("manual");
             if (s.layout<0 || s.layout>3 || s.shuffle<0 || s.shuffle>2
                     || s.focus<0 || s.focus>=a.length()
-                    || (s.audio!=Prefs.AUDIO_ALL && s.audio!=Prefs.AUDIO_FOCUS)) return null;
+                    || (s.audio<0 || s.audio>Prefs.AUDIO_DUCK)) return null;
             s.flat=s.parse(o.getJSONArray("flat")); s.top=s.parse(o.getJSONArray("top"));
             return s;
         } catch (JSONException | RuntimeException ignored) { return null; }

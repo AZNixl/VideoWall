@@ -25,8 +25,13 @@ public final class Prefs {
     // 音频
     public static final int AUDIO_ALL = 0;     // 全部视频同时出声
     public static final int AUDIO_FOCUS = 1;   // 只让选中格出声
-    // 曾经有过 AUDIO_MUTE = 2。按需求砍掉了 ——
-    // 但老装机上可能还存着 2，getter 里夹一下顺序，避免落到"两档都不是"的尴尬值。
+    public static final int AUDIO_MUTE = 2;
+    public static final int AUDIO_MIX = 3;
+    public static final int AUDIO_DUCK = 4;
+    static final String[] AUDIO_NAMES = {"全部出声", "单路独听", "全部静音", "自定义混音", "焦点增强"};
+    static final String[] PICTURE_NAMES = {"适应窗口", "裁剪铺满", "拉伸铺满"};
+    static final String[] RANDOM_NAMES = {"各自所在文件夹", "全部本地视频", "本地收藏夹"};
+    static final float[] BOOSTS = {1.5f, 2f, 2.5f, 3f};
 
     // 文件夹排序
     public static final int FOLDER_BY_COUNT = 0;
@@ -189,15 +194,29 @@ public final class Prefs {
 
     // ---- 音频
 
-    public int audioMode() {
-        // 夹一下：老装机上可能还存着已废弃的 2（静音），落到 0（全部出声）
-        int v = sp.getInt("audio", AUDIO_ALL);
-        return (v == AUDIO_FOCUS) ? AUDIO_FOCUS : AUDIO_ALL;
+    private int bounded(String key, int fallback, int max) {
+        int value = sp.getInt(key, fallback);
+        return value >= 0 && value <= max ? value : fallback;
     }
 
+    public int audioMode() { return bounded("audio", AUDIO_ALL, AUDIO_DUCK); }
     public void setAudioMode(int v) {
-        sp.edit().putInt("audio", v).apply();
+        if (v >= 0 && v < AUDIO_NAMES.length) sp.edit().putInt("audio", v).apply();
     }
+    int backgroundLevel() { return bounded("mixBackground", 20, 100); }
+    void setBackgroundLevel(int v) { sp.edit().putInt("mixBackground", v).apply(); }
+    int fadeMs() { return bounded("mixFade", 250, 1000); }
+    void setFadeMs(int v) { sp.edit().putInt("mixFade", v).apply(); }
+    boolean showHandles() { return sp.getBoolean("showHandles", true); }
+    void setShowHandles(boolean v) { sp.edit().putBoolean("showHandles", v).apply(); }
+    int pictureMode() { return bounded("pictureDefault", 0, 2); }
+    void setPictureMode(int v) { sp.edit().putInt("pictureDefault", v).apply(); }
+    int randomSource() { return bounded("randomSource", 0, 2); }
+    void setRandomSource(int v) { sp.edit().putInt("randomSource", v).apply(); }
+    boolean randomPosition() { return sp.getBoolean("randomPosition", false); }
+    void setRandomPosition(boolean v) { sp.edit().putBoolean("randomPosition", v).apply(); }
+    int boostIndex() { return bounded("boostIndex", 1, BOOSTS.length-1); }
+    void setBoostIndex(int v) { sp.edit().putInt("boostIndex", v).apply(); }
 
     // ---- 播放行为
 
