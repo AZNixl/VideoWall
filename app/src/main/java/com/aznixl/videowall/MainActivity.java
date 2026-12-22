@@ -199,6 +199,11 @@ public class MainActivity extends AppCompatActivity {
     private FrameLayout playView;
     private FrameLayout grid;
     private int[] displayOrder = new int[0];
+    // 普通宫格与横排使用自然顺序，置顶和复合布局共享另一套顺序。
+    private int[] flatOrder = new int[0];
+    private boolean manualTopOrder;
+    private Cell dragSource, dragTarget;
+    private Object dragToken;
     private HorizontalScrollView slotScroller;
     private int prepareRequest;
     private int windowRequest;
@@ -535,6 +540,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void cancelPlayerGestures() {
+        clearWindowDrag();
         for (Cell c : cells) {
             if (c != null && c.gestures != null) c.gestures.cancel();
         }
@@ -2190,6 +2196,7 @@ public class MainActivity extends AppCompatActivity {
         f.setBackgroundColor(Color.BLACK);
 
         grid = new FrameLayout(this);
+        grid.setOnDragListener(this::handleWindowDrag);
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (playing && (r-l != or-ol || b-t != ob-ot)) {
                 applyLayoutMode(true);
@@ -2411,7 +2418,14 @@ public class MainActivity extends AppCompatActivity {
         c.badge.setTextColor(PlayerUi.FOCUS);
         c.badge.setTextSize(13);
         c.badge.getPaint().setFakeBoldText(true);
-        c.badge.setPadding(d(3), 0, d(7), 0);
+        c.badge.setPadding(d(5), 0, d(5), 0);
+        c.badge.setGravity(Gravity.CENTER);
+        c.badge.setMinWidth(d(40));
+        c.badge.setMinHeight(d(32));
+        c.badge.setOnClickListener(v -> {
+            if (liveOwner(c)) onCellTap(c.slot);
+        });
+        c.badge.setOnLongClickListener(v -> startWindowDrag(c));
         c.badge.setShadowLayer(5f, 0f, 1f, 0xFF000000);
 
         c.nameLabel = new TextView(this);
@@ -2902,6 +2916,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void replacePlayingVideo(int index, Cell old, MediaItem next, int step,
                                      boolean batch, boolean randomPosition) {
+        if (dragToken != null) return;
         if (!playing || index < 0 || index >= assignedCount || cells[index] != old
                 || next == null || old.userSeeking || videoOccupied(next.id)
                 || Prefs.parseFolders(prefs.excludedFolders()).containsKey(next.bucketId)) return;
@@ -2958,6 +2973,7 @@ public class MainActivity extends AppCompatActivity {
      * 现在点哪格就选哪格，控制条同时也唤出来；要暂停/播放请用格内那条的 ▶/‖ 键。
      */
     private void onCellTap(int index) {
+        if (dragToken != null) return;
         if (!playing || index < 0 || index >= assignedCount) return;
         if (zoomed < 0 && prefs.layoutMode() == Prefs.LAYOUT_COMPOSITE
                 && assignedCount >= 3 && cells[index].secondary) {
@@ -4279,6 +4295,138 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------ 排布模式
 
+    private boolean usesTopOrder(int mode) {
+        return assignedCount >= 3 && (mode == Prefs.LAYOUT_COMPOSITE
+                || WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen()));
+    }
+
+    private static boolean swapOrder(int[] order, int a, int b) {
+        if (a == b) return false;
+        int x = -1, y = -1;
+        for (int i = 0; i < order.length; i++) {
+            if (order[i] == a) x = i;
+            if (order[i] == b) y = i;
+        }
+        if (x < 0 || y < 0) return false;
+        order[x] = b;
+        order[y] = a;
+        return true;
+    }
+
+    private int[] retainOrder(int[] oldOrder, Cell[] previous, int oldCount,
+                              List<Cell> keep, int capacity) {
+        int[] result = new int[capacity];
+        int pos = 0;
+        for (int i = 0; i < oldCount; i++) {
+            int next = keep.indexOf(previous[oldOrder[i]]);
+            if (next >= 0) result[pos++] = next;
+        }
+        for (; pos < capacity; pos++) result[pos] = pos;
+        return result;
+    }
+
+    private boolean startWindowDrag(Cell source) {
+        if (dragToken != null || assignedCount < 2 || !liveOwner(source)
+                || windowProbePending || source.userSeeking) return false;
+        finishZoomWork();
+        cancelPlayerGestures();
+        showControls();
+        if (autoHide != null) ui.removeCallbacks(autoHide);
+        dragSource = source;
+        dragToken = new Object();
+        boolean started;
+        try {
+            started = source.badge.startDragAndDrop(
+                    android.content.ClipData.newPlainText("VideoWall", ""),
+                    new View.DragShadowBuilder(source.badge), dragToken, 0);
+        } catch (RuntimeException ex) {
+            started = false;
+        }
+        if (!started) {
+            clearWindowDrag();
+            showControls();
+            return false;
+        }
+        source.root.setForeground(PlayerUi.frame(this, true));
+        flashHud("第 " + (source.slot + 1) + " 路 · 拖到目标窗口交换");
+        return true;
+    }
+
+    private Cell windowAt(float x, float y) {
+        if (x < 0 || y < 0 || x >= grid.getWidth() || y >= grid.getHeight()) return null;
+        for (int i = 0; i < assignedCount; i++) {
+            Cell c = cells[i];
+            if (c == dragSource || c.userSeeking || c.root.getVisibility() != View.VISIBLE) continue;
+            if (x >= c.root.getLeft() && x < c.root.getRight()
+                    && y >= c.root.getTop() && y < c.root.getBottom()) return c;
+        }
+        return null;
+    }
+
+    private void restoreWindowFrame(Cell c) {
+        if (c != null && c.root != null)
+            c.root.setForeground(c.highlighted ? PlayerUi.frame(this, true) : null);
+    }
+
+    private void markWindowTarget(Cell target) {
+        if (target == dragTarget) return;
+        restoreWindowFrame(dragTarget);
+        dragTarget = target;
+        if (target != null) {
+            GradientDrawable frame = new GradientDrawable();
+            frame.setColor(0x30285CB9);
+            frame.setStroke(d(3), 0xFF8EDFCC);
+            target.root.setForeground(frame);
+            flashHud("第 " + (dragSource.slot + 1) + " 路 ↔ 第 " + (target.slot + 1) + " 路");
+        }
+    }
+
+    private void clearWindowDrag() {
+        if (dragToken == null) return;
+        restoreWindowFrame(dragSource);
+        restoreWindowFrame(dragTarget);
+        dragTarget = dragSource = null;
+        dragToken = null;
+        if (autoHide != null && playing && prefs.hideTimeout() > 0) {
+            ui.removeCallbacks(autoHide);
+            ui.postDelayed(autoHide, prefs.hideTimeout());
+        }
+    }
+
+    private boolean handleWindowDrag(View view, android.view.DragEvent event) {
+        if (dragToken == null || event.getLocalState() != dragToken) return false;
+        switch (event.getAction()) {
+            case android.view.DragEvent.ACTION_DRAG_STARTED:
+                return liveOwner(dragSource);
+            case android.view.DragEvent.ACTION_DRAG_LOCATION:
+                markWindowTarget(windowAt(event.getX(), event.getY()));
+                return true;
+            case android.view.DragEvent.ACTION_DRAG_EXITED:
+                markWindowTarget(null);
+                return true;
+            case android.view.DragEvent.ACTION_DROP:
+                Cell source = dragSource;
+                Cell target = windowAt(event.getX(), event.getY());
+                boolean valid = liveOwner(source) && liveOwner(target)
+                        && source != target && !source.userSeeking;
+                clearWindowDrag();
+                if (!valid) return false;
+                boolean top = usesTopOrder(prefs.layoutMode());
+                if (!swapOrder(top ? displayOrder : flatOrder, source.slot, target.slot)) return false;
+                if (top) manualTopOrder = true;
+                grid.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                applyLayoutMode(true);
+                showControls();
+                flashHud("已交换第 " + (source.slot + 1) + "、" + (target.slot + 1) + " 路");
+                return true;
+            case android.view.DragEvent.ACTION_DRAG_ENDED:
+                clearWindowDrag();
+                return true;
+            default:
+                return true;
+        }
+    }
+
     /** 在每次进入播放时创建当前会话需要的窗口，不预建全部实验容量。 */
     private void createPlaybackCells(int active) {
         grid.removeAllViews();
@@ -4288,6 +4436,9 @@ public class MainActivity extends AppCompatActivity {
         selectedAudioTrack = new int[count];
         java.util.Arrays.fill(selectedAudioTrack, -1);
         displayOrder = new int[count];
+        flatOrder = new int[count];
+        manualTopOrder = false;
+        for (int i = 0; i < count; i++) flatOrder[i] = i;
         for (int i = 0; i < count; i++) {
             displayOrder[i] = i;
             Cell cell = new Cell();
@@ -4333,14 +4484,15 @@ public class MainActivity extends AppCompatActivity {
         int mode = prefs.layoutMode();
         String sig = mode + "/" + assignedCount + "/" + width + "/" + height
                 + "/" + prefs.fillScreen() + "/" + zoomed
-                + "/" + java.util.Arrays.toString(displayOrder);
+                + "/" + java.util.Arrays.toString(displayOrder)
+                + "/" + java.util.Arrays.toString(flatOrder);
         if (!force && sig.equals(appliedLayoutSig)) {
             syncQuickButtons();
             return;
         }
         if (!sig.equals(appliedLayoutSig)) cancelPlayerGestures();
         appliedLayoutSig = sig;
-        int[] order = mode == Prefs.LAYOUT_COMPOSITE ? displayOrder : null;
+        int[] order = usesTopOrder(mode) ? displayOrder : flatOrder;
         if (WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen())) {
             order = displayOrder.clone();
             order[0] = displayOrder[1];
@@ -4524,7 +4676,7 @@ public class MainActivity extends AppCompatActivity {
         startTicker();
         if (!hintShown) {
             hintShown = true;
-            toast("上下滑换片，左右滑调进度，长按 2 倍速；多路双击放大或还原");
+            toast("长按窗口编号拖动交换；长按画面 2 倍速，双击放大或还原");
         }
         Log.i(TAG, "开始播放 " + n + " 路，排布="
                 + prefs.layoutMode());
@@ -5230,6 +5382,9 @@ public class MainActivity extends AppCompatActivity {
         savePositions();
 
         Cell[] previous = cells;
+        int[] previousFlatOrder = flatOrder;
+        int[] previousTopOrder = displayOrder;
+        int previousCount = assignedCount;
         int[] previousTracks = selectedAudioTrack;
         Cell previousFocus = focused >= 0 && focused < assignedCount
                 ? previous[focused] : null;
@@ -5292,7 +5447,16 @@ public class MainActivity extends AppCompatActivity {
             assign(fresh, addition, count - 1);
         }
 
-        rebuildPlayingOrder(previousMain, previousTop);
+        flatOrder = retainOrder(previousFlatOrder, previous, previousCount, keep, capacity);
+        if (manualTopOrder && count >= 3 && previousCount >= 3) {
+            displayOrder = retainOrder(previousTopOrder, previous, previousCount, keep, capacity);
+            // 移除主屏时，尽量不让原顶部视频掉到主屏位置。
+            if (previousTop != null && keep.contains(previousTop))
+                swapOrder(displayOrder, displayOrder[1], previousTop.slot);
+        } else {
+            manualTopOrder = false;
+            rebuildPlayingOrder(previousMain, previousTop);
+        }
         appliedLayoutSig = "";
         degradeSuggested = false;
         applyLayoutMode(true);
@@ -5366,6 +5530,8 @@ public class MainActivity extends AppCompatActivity {
         grid.removeAllViews();
         cells = new Cell[0];
         displayOrder = new int[0];
+        flatOrder = new int[0];
+        manualTopOrder = false;
         selectedAudioTrack = new int[0];
         wasPlayingBeforeZoom = new boolean[0];
         assignedCount = 0;
@@ -5582,6 +5748,13 @@ public class MainActivity extends AppCompatActivity {
             c.sb.setVisibility(!c.secondary && (controlsVisible || alwaysSeek)
                     && hasVideo ? View.VISIBLE : View.GONE);
             c.badge.setVisibility(controlsVisible || alwaysBadge ? View.VISIBLE : View.GONE);
+            boolean draggable = assignedCount > 1 && zoomed < 0 && i < assignedCount;
+            c.badge.setClickable(draggable);
+            c.badge.setLongClickable(draggable);
+            String badgeLabel = "第 " + (i + 1) + " 路" + (draggable ? "，长按拖动交换位置" : "");
+            if (!badgeLabel.contentEquals(c.badge.getContentDescription() == null
+                    ? "" : c.badge.getContentDescription()))
+                c.badge.setContentDescription(badgeLabel);
             c.nameLabel.setVisibility(!c.secondary && (controlsVisible || alwaysName) && !c.name.isEmpty()
                     ? View.VISIBLE : View.GONE);
             c.ctrlStrip.setVisibility(!c.secondary && controlsVisible && hasVideo && (wideEnough || i == focused)
@@ -5617,7 +5790,8 @@ public class MainActivity extends AppCompatActivity {
                     && controlsVisible && !singleMode();
             if (highlight != c.highlighted) {
                 c.highlighted = highlight;
-                c.root.setForeground(highlight ? PlayerUi.frame(this, true) : null);
+                if (c != dragSource && c != dragTarget)
+                    c.root.setForeground(highlight ? PlayerUi.frame(this, true) : null);
                 c.badge.setTextColor(highlight ? Color.WHITE : PlayerUi.FOCUS);
             }
         }
@@ -5682,6 +5856,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void hideControlsNow() {
+        if (dragToken != null) return;
         for (Cell cell : cells) {
             if (cell != null && cell.userSeeking) return;
         }
