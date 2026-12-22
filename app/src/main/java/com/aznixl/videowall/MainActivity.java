@@ -32,9 +32,7 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Size;
-import android.view.GestureDetector;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -288,6 +286,11 @@ public class MainActivity extends AppCompatActivity {
         VideoView vv;
         /** 铺在 VideoView 之上的透明接点击层（见 cellView 里的说明）。 */
         View tapCatcher;
+        PlayerGestureController gestures;
+        TextView gestureTip;
+        MediaPlayer boostOwner;
+        MediaPlayer pendingSpeedOwner;
+        float previousSpeed = 1f;
         MediaPlayer mp;
         SeekBar sb;
         TextView placeholder;
@@ -322,6 +325,7 @@ public class MainActivity extends AppCompatActivity {
         boolean resumeAfterSwipe;
 
         void reset() {
+            if (gestures != null) gestures.cancel();
             // 顺序很关键：先 pause()，再 stopPlayback()。
             //
             // VideoView.pause() 会**无条件**把内部的 mTargetState 置成 STATE_PAUSED；
@@ -339,6 +343,8 @@ public class MainActivity extends AppCompatActivity {
             //
             // 先 pause() 把 target 钉死在 PAUSED，从根上堵掉这条自启路径。
             stale = true;
+            pendingSpeedOwner = null;
+            boostOwner = null;
             try {
                 vv.pause();
             } catch (Throwable ignored) {
@@ -468,6 +474,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        cancelPlayerGestures();
         insetTop = 0;
         insetBottom = 0;
         insetLeft = 0;
@@ -522,8 +529,27 @@ public class MainActivity extends AppCompatActivity {
         showControls();
     }
 
+    private void cancelPlayerGestures() {
+        for (Cell c : cells) {
+            if (c != null && c.gestures != null) c.gestures.cancel();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        cancelPlayerGestures();
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && cells != null) cancelPlayerGestures();
+    }
+
     @Override
     protected void onStop() {
+        cancelPlayerGestures();
         super.onStop();
         // 不再用 if (playing) 兜着 —— 只要还有活着的播放器就压住，
         // 免得"已经退出播放页但某个播放器没被清干净"时继续在后台出声。
@@ -561,6 +587,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        cancelPlayerGestures();
         if (ticker != null) ui.removeCallbacks(ticker);
         if (autoHide != null) ui.removeCallbacks(autoHide);
         ui.removeCallbacksAndMessages(null);
@@ -2304,108 +2331,8 @@ public class MainActivity extends AppCompatActivity {
         c.tapCatcher.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
         c.tapCatcher.setBackgroundColor(Color.TRANSPARENT);
 
-        // 手势分两套：
-        //   多路 —— 点一下就是"选中这一格"，立刻生效，不等双击判定
-        //   单路 —— 单击暂停 / 双击快进 / 中间换片，两侧调亮度·音量
-        //
-        // 单路必须走 onSingleTapConfirmed（等 ~300ms 看是不是双击），
-        // 多路等这 300ms 就纯属拖慢手感，所以用 onSingleTapUp 分开处理。
-        final GestureDetector gd = new GestureDetector(this,
-                new GestureDetector.SimpleOnGestureListener() {
-                    @Override
-                    public boolean onDown(MotionEvent e) {
-                        return true;    // 收下 DOWN，后面的回调才来
-                    }
-
-                    @Override
-                    public boolean onSingleTapUp(MotionEvent e) {
-                        if (singleMode()) return true;
-                        Log.d(TAG, "tap#catcher cell=" + index);
-                        onCellTap(index);
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onSingleTapConfirmed(MotionEvent e) {
-                        if (!singleMode() || index >= cells.length || cells[index] != c) return true;
-                        Log.d(TAG, "tap#pause cell=" + index);
-                        toggleCell(index);
-                        showControls();
-                        return true;
-                    }
-
-                    @Override
-                    public boolean onDoubleTap(MotionEvent e) {
-                        if (!singleMode()) return true;
-                        Log.d(TAG, "tap#seek10 cell=" + index);
-                        seekBy(index, SEEK_STEP_MS);
-                        flashHud("快进 10 秒");
-                        return true;
-                    }
-                });
-
-        c.tapCatcher.setOnTouchListener(new View.OnTouchListener() {
-            float x, y;
-            boolean active, changeVideo, cancelledTap, solo;
-
-            private void cancelTap(MotionEvent ev) {
-                if (cancelledTap) return;
-                cancelledTap = true;
-                MotionEvent cancel = MotionEvent.obtain(ev);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                gd.onTouchEvent(cancel);
-                cancel.recycle();
-            }
-
-            @Override public boolean onTouch(View v, MotionEvent ev) {
-                int action = ev.getActionMasked();
-                if (!playing || index >= assignedCount || cells[index] != c) return true;
-                if (action == MotionEvent.ACTION_DOWN) {
-                    active = true;
-                    cancelledTap = false;
-                    solo = singleMode();
-                    x = ev.getX();
-                    y = ev.getY();
-                    changeVideo = !solo || (x >= v.getWidth() * .2f && x <= v.getWidth() * .8f);
-                    if (!changeVideo) {
-                        gStartXb = x;
-                        if (audioManager == null)
-                            audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
-                        gStartValue = x < v.getWidth() / 2f ? currentBrightness()
-                                : audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-                    }
-                    gd.onTouchEvent(ev);
-                    return true;
-                }
-                if (!active) return true;
-                if (action == MotionEvent.ACTION_CANCEL || ev.getPointerCount() != 1
-                        || solo != singleMode() || c.userSeeking) {
-                    cancelTap(ev);
-                    active = false;
-                    return true;
-                }
-                float dy = y - ev.getY();
-                float dx = x - ev.getX();
-                boolean vertical = Math.abs(dy) > 1.4f * Math.abs(dx);
-                if (Math.max(Math.abs(dx), Math.abs(dy)) > d(12)) cancelTap(ev);
-                if (!cancelledTap) gd.onTouchEvent(ev);
-                if (action == MotionEvent.ACTION_MOVE && !changeVideo
-                        && vertical && Math.abs(dy) > d(14)) {
-                    onGestureMove(v, dy, v.getWidth());
-                }
-                if (action == MotionEvent.ACTION_UP) {
-                    active = false;
-                    float threshold = Math.max(d(24), Math.min(d(64), v.getHeight() * .18f));
-                    if (changeVideo && vertical && Math.abs(dy) >= threshold) {
-                        swipeVideo(index, c, dy > 0 ? 1 : -1);
-                    } else if (!changeVideo && cancelledTap) {
-                        ui.removeCallbacks(hideHudTask);
-                        ui.postDelayed(hideHudTask, 500);
-                    }
-                }
-                return true;
-            }
-        });
+        c.gestures = createCellGestures(c, index);
+        c.tapCatcher.setOnTouchListener(c.gestures);
         cell.addView(c.tapCatcher);
 
         c.placeholder = new TextView(this);
@@ -2520,6 +2447,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onStartTrackingTouch(SeekBar sb) {
+                if (c.gestures != null) c.gestures.cancel();
                 c.userSeeking = true;
                 c.lastSeekSecond = -1;
                 showControls();
@@ -2536,6 +2464,20 @@ public class MainActivity extends AppCompatActivity {
         bottomOverlay.addView(c.sb);
         cell.addView(bottomOverlay);
         c.bottomOverlay = bottomOverlay;
+
+        // 每路独立的手势提示，不占用全局亮度和音量提示。
+        c.gestureTip = new TextView(this);
+        c.gestureTip.setTextColor(PlayerUi.TEXT);
+        c.gestureTip.setTextSize(16);
+        c.gestureTip.setGravity(Gravity.CENTER);
+        c.gestureTip.setPadding(d(12), d(8), d(12), d(8));
+        GradientDrawable tipBg = new GradientDrawable();
+        tipBg.setColor(0xD9181C24);
+        tipBg.setCornerRadius(d(12));
+        c.gestureTip.setBackground(tipBg);
+        c.gestureTip.setVisibility(View.GONE);
+        cell.addView(c.gestureTip,
+                new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         // 仅调整控件排布，不重新挂载 VideoView，避免打断解码。
         cell.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
@@ -2581,6 +2523,9 @@ public class MainActivity extends AppCompatActivity {
             // 不断开的话这一格会把另外 3 格也一起炸掉。
             c.mp = null;
             c.stale = true;
+            c.boostOwner = null;
+            c.pendingSpeedOwner = null;
+            if (c.gestures != null) c.gestures.cancel();
             final Cell dead = c;
             ui.post(() -> {
                 // 和 reset() 同理：先 pause() 把 VideoView 的 target 钉在 PAUSED，
@@ -2637,6 +2582,164 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         return null;
+    }
+
+    // ------------------------------------------------- 独立窗口播放手势
+
+    private PlayerGestureController createCellGestures(Cell c, int index) {
+        return new PlayerGestureController(c.tapCatcher, ui,
+                new PlayerGestureController.Host() {
+            @Override public boolean valid() {
+                return playing && index >= 0 && index < assignedCount
+                        && index < cells.length && cells[index] == c
+                        && !c.userSeeking && (zoomed < 0 || zoomed == index);
+            }
+
+            @Override public boolean solo() {
+                return singleMode();
+            }
+
+            @Override public boolean secondary() {
+                return zoomed < 0 && c.secondary;
+            }
+
+            @Override public void tap() {
+                if (!valid()) return;
+                if (singleMode()) toggleCell(index);
+                else onCellTap(index);
+            }
+
+            @Override public void doubleTap() {
+                if (!valid()) return;
+                if (assignedCount > 1) {
+                    toggleZoom(index);
+                } else if (c.mp != null) {
+                    seekBy(index, SEEK_STEP_MS);
+                    flashHud("快进 10 秒");
+                }
+            }
+
+            @Override public void edgeStart(float x, int width) {
+                gStartXb = x;
+                if (audioManager == null)
+                    audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+                gStartValue = x < width / 2f ? currentBrightness()
+                        : audioManager == null ? 0
+                        : audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            }
+
+            @Override public void edgeMove(View view, float dy) {
+                if (audioManager != null || gStartXb < view.getWidth() / 2f)
+                    onGestureMove(view, dy, view.getWidth());
+            }
+
+            @Override public void edgeEnd() {
+                ui.removeCallbacks(hideHudTask);
+                ui.postDelayed(hideHudTask, 500);
+            }
+
+            @Override public void swipe(int step) {
+                if (valid()) swipeVideo(index, c, step);
+            }
+
+            @Override public int duration() {
+                return mpDuration(c);
+            }
+
+            @Override public int position() {
+                return mpPosition(c);
+            }
+
+            @Override public void preview(int target, int duration, int delta) {
+                if (!valid() || c.mp == null) return;
+                String offset = (delta >= 0 ? "+" : "−")
+                        + Math.round(Math.abs((long) delta) / 1000f) + " 秒";
+                String text = PlayerUi.time(target) + " / " + PlayerUi.time(duration)
+                        + "\n" + offset;
+                showCellGestureTip(c, text);
+            }
+
+            @Override public void seek(int target) {
+                if (!valid() || c.mp == null) return;
+                int duration = mpDuration(c);
+                if (duration <= 0) return;
+                int position = Math.max(0, Math.min(duration, target));
+                mpSeekTo(c, position);
+                c.sb.setProgress(position);
+                showControls();
+            }
+
+            @Override public void clearPreview() {
+                hideCellGestureTip(c);
+            }
+
+            @Override public boolean boost() {
+                return valid() && beginTemporarySpeed(c);
+            }
+
+            @Override public void restoreSpeed() {
+                endTemporarySpeed(c);
+            }
+        });
+    }
+
+    private void showCellGestureTip(Cell c, String text) {
+        if (c.gestureTip == null) return;
+        boolean small = c.tapCatcher.getWidth() < d(180);
+        c.gestureTip.setTextSize(small ? 13 : 16);
+        c.gestureTip.setText(text);
+        c.gestureTip.setVisibility(View.VISIBLE);
+    }
+
+    private void hideCellGestureTip(Cell c) {
+        if (c.gestureTip != null) c.gestureTip.setVisibility(View.GONE);
+    }
+
+    /** 仅改变正在播放的实例；暂不把长按结果写入永久设置。 */
+    private boolean beginTemporarySpeed(Cell c) {
+        if (c == null || c.stale || c.mp == null || !mpIsPlaying(c)
+                || c.boostOwner != null || c.pendingSpeedOwner != null) return false;
+        MediaPlayer player = c.mp;
+        try {
+            android.media.PlaybackParams params = player.getPlaybackParams();
+            float original = params.getSpeed();
+            if (!(original > 0f) || Float.isInfinite(original)) return false;
+            if (!player.isPlaying()) return false;
+            c.previousSpeed = original;
+            player.setPlaybackParams(params.setSpeed(2f));
+            c.boostOwner = player;
+            showCellGestureTip(c, "▶▶  2.0×");
+            return true;
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "当前视频不支持临时倍速", ex);
+            if (c.boostOwner != null) endTemporarySpeed(c);
+            flashHud("当前视频不支持倍速");
+            return false;
+        }
+    }
+
+    /** 必须恢复同一个播放器，避免换片后修改新视频的速度。 */
+    private void endTemporarySpeed(Cell c) {
+        hideCellGestureTip(c);
+        MediaPlayer owner = c.boostOwner;
+        c.boostOwner = null;
+        if (owner == null || owner != c.mp || c.stale) return;
+        // 播放已结束或已暂停时，不能调用非零 setPlaybackParams：
+        // Android 可能隐式启动播放器。延迟至用户主动播放时再恢复。
+        c.pendingSpeedOwner = owner;
+        if (mpIsPlaying(c)) restorePendingSpeed(c);
+    }
+
+    private void restorePendingSpeed(Cell c) {
+        MediaPlayer owner = c.pendingSpeedOwner;
+        if (owner == null || owner != c.mp || c.stale) return;
+        try {
+            owner.setPlaybackParams(owner.getPlaybackParams().setSpeed(c.previousSpeed));
+            c.pendingSpeedOwner = null;
+        } catch (RuntimeException ex) {
+            Log.w(TAG, "恢复原倍速失败", ex);
+            if (playing) flashHud("未能恢复原倍速");
+        }
     }
 
     private void swipeVideo(int index, Cell old, int step) {
@@ -4023,6 +4126,7 @@ public class MainActivity extends AppCompatActivity {
             syncQuickButtons();
             return;
         }
+        if (!sig.equals(appliedLayoutSig)) cancelPlayerGestures();
         appliedLayoutSig = sig;
         int[] order = mode == Prefs.LAYOUT_COMPOSITE ? displayOrder : null;
         if (WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen())) {
@@ -4195,7 +4299,7 @@ public class MainActivity extends AppCompatActivity {
         startTicker();
         if (!hintShown) {
             hintShown = true;
-            toast("上滑下一条，下滑上一条；单路请在画面中间滑动");
+            toast("上下滑换片，左右滑调进度，长按 2 倍速；多路双击放大或还原");
         }
         Log.i(TAG, "开始播放 " + n + " 路，排布="
                 + prefs.layoutMode());
@@ -4461,6 +4565,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitPlayMode() {
+        cancelPlayerGestures();
         ++prepareRequest;
         playing = false;
         zoomed = -1;
@@ -4524,6 +4629,8 @@ public class MainActivity extends AppCompatActivity {
                 });
                 return;
             }
+            if (c.gestures != null) c.gestures.cancel();
+            if (c.pendingSpeedOwner != mp) c.pendingSpeedOwner = null;
             c.mp = mp;
             c.sb.setMax(Math.max(1, mpDuration(c)));
             mpSetLooping(c, prefs.loopEach());
@@ -4548,6 +4655,15 @@ public class MainActivity extends AppCompatActivity {
             // 播放器到这一刻才算真的有了 —— 识别线程要等到这里才能起。
             // （applyLayoutMode 里那次 syncAsr 跑得太早，c.mp 还是 null）
             syncAsr();
+        });
+        c.vv.setOnCompletionListener(completed -> {
+            if (c.stale || c.mp != completed || index >= cells.length
+                    || cells[index] != c || c.boostOwner != completed) return;
+            // 结束回调中只登记恢复请求，不触发任何播放操作。
+            c.pendingSpeedOwner = completed;
+            c.boostOwner = null;
+            if (c.gestures != null) c.gestures.cancel();
+            hideCellGestureTip(c);
         });
         c.vv.setVideoURI(it.uri());
     }
@@ -4594,6 +4710,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void mpPause(Cell c) {
         if (c == null || c.mp == null) return;
+        if (c.boostOwner != null && c.gestures != null) c.gestures.cancel();
         try {
             c.mp.pause();
         } catch (Throwable ignored) {
@@ -4604,6 +4721,7 @@ public class MainActivity extends AppCompatActivity {
         if (c == null || c.mp == null) return;
         try {
             c.mp.start();
+            if (c.pendingSpeedOwner == c.mp) restorePendingSpeed(c);
         } catch (Throwable ignored) {
         }
     }
