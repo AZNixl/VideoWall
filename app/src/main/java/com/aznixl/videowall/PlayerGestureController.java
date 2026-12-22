@@ -109,6 +109,8 @@ final class PlayerGestureController implements View.OnTouchListener {
         return 0;
     }
 
+    boolean busy() { return state != IDLE || waitingTap; }
+
     private void endTouch() {
         ui.removeCallbacks(hold);
         int previous = state;

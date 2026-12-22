@@ -206,8 +206,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchItem("自动播放", null,
                 prefs.autoPlay(), prefs::setAutoPlay);
 
-        switchItem("单个视频循环播放", "每路视频结束后独立重新播放",
-                prefs.loopEach(), prefs::setLoopEach);
+        policyItem();
 
         switchItem("播放中保持屏幕常亮", null,
                 prefs.keepScreenOn(), prefs::setKeepScreenOn);
@@ -350,7 +349,25 @@ public class SettingsActivity extends AppCompatActivity {
                         }).setNegativeButton("取消", null).show());
     }
 
+    private void policyItem() {
+        int type=prefs.defaultPolicy();
+        String detail=WallPolicy.NAMES[type]+(type==WallPolicy.TIMED ? " · "+prefs.rotationSeconds()+" 秒" : "");
+        action("默认播放策略",detail,()->WallPolicy.choose(this,"默认播放策略",type,
+                prefs.rotationSeconds(),true,(mode,seconds)->{
+                    prefs.setDefaultPolicy(mode,seconds);
+                    rebuildItems();
+                }));
+    }
+
     private void librarySettings() {
+        section("自动换片");
+        policyItem();
+        action("默认轮换间隔",prefs.rotationSeconds()+" 秒",()->
+                WallPolicy.chooseSeconds(this,prefs.rotationSeconds(),(mode,seconds)->{
+                    prefs.setDefaultPolicy(prefs.defaultPolicy(),seconds);
+                    rebuildItems();
+                }));
+        row("逐路设置","长按布局按钮，点视频选择播放策略。锁定阻止自动换片，不阻止单片循环。");
         section("媒体库");
 
         switchItem("列表显示缩略图", "关掉可加快大媒体库的打开速度",

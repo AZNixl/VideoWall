@@ -297,7 +297,11 @@ public class MainActivity extends AppCompatActivity {
 
     // ------------------------------------------------------------------ 模型
 
+    private boolean policyResumed, planning;
+    private int planEpoch;
+
     private class Cell {
+        final WallPolicy policy = new WallPolicy();
         final WallAudioController channel = new WallAudioController();
         FrameLayout root;
         // 显示槽位可变，播放器身份与 Cell 对象绑定。
@@ -438,6 +442,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         playbackForeground = true;
+        policyResumed = true;
         // 用户可能刚在设置里改了明暗。manifest 里为了不打断播放而声明了 uiMode，
         // 系统不会自动重建 Activity —— 这里自己比对、自己重建一次。
         //
@@ -546,6 +551,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        policyResumed = false;
+        invalidatePlan();
         cancelPlayerGestures();
         super.onPause();
     }
@@ -553,6 +560,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && cells != null) invalidatePlan();
         if (!hasFocus && cells != null) {
             cancelPlayerGestures();
             if (dividers != null && dividers.dragging()) {
@@ -565,8 +573,15 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         ++prepareRequest;
+        for (Cell c : cells) if (c != null) c.policy.ended = false;
         saveWall();
         playbackForeground = false;
+        for (Cell c : cells) {
+            if (c != null && c.mp == null) {
+                c.preservePause = true;
+                c.resumeAfterSwipe = false;
+            }
+        }
         ++windowRequest;
         windowProbePending = false;
         cancelZoomWork();
@@ -609,6 +624,8 @@ public class MainActivity extends AppCompatActivity {
             if (c.current==null) return;
             if (c.restored!=null) {
                 c.restored.locked=c.shuffleLocked;
+                c.restored.policy=c.policy.mode;
+                c.restored.interval=c.policy.seconds;
                 c.restored.level=c.channel.level;
                 c.restored.audible=c.channel.audible;
                 wall.rows.add(c.restored);
@@ -620,6 +637,8 @@ public class MainActivity extends AppCompatActivity {
             WallSession.Row row = new WallSession.Row(c.current,mpPosition(c),running,c.shuffleLocked,c.vv);
             row.level = c.channel.level;
             row.audible = c.channel.audible;
+            row.policy = c.policy.mode;
+            row.interval = c.policy.seconds;
             wall.rows.add(row);
         }
         wall.save(this);
@@ -2349,16 +2368,27 @@ public class MainActivity extends AppCompatActivity {
         // 播放/暂停合成一个键：图标显示"点它会做什么"（在播就显示暂停）
         playPauseAllButton = pillIconFlat(R.drawable.ic_pause, v -> {
             finishZoomWork();
+            invalidatePlan();
             boolean anyPlaying = false;
-            for (Cell c : cells) {
-                if ((zoomed < 0 || c.slot == zoomed) && mpIsPlaying(c)) anyPlaying = true;
+            for (int i = 0; i < assignedCount; i++) {
+                Cell c = cells[i];
+                if (zoomed >= 0 && i != zoomed) continue;
+                if (mpIsPlaying(c) || pendingPlayback(c)) anyPlaying = true;
             }
-            for (Cell c : cells) {
-                if (c == null || c.mp == null || (zoomed >= 0 && c.slot != zoomed)) continue;
-                if (anyPlaying) mpPause(c);
-                else mpStart(c);
+            for (int i = 0; i < assignedCount; i++) {
+                Cell c = cells[i];
+                if (c == null || c.stale || (zoomed >= 0 && i != zoomed)) continue;
+                if (c.mp == null) {
+                    c.preservePause = anyPlaying;
+                    c.resumeAfterSwipe = !anyPlaying;
+                    c.policy.ended = false;
+                    if (c.restored != null) c.restored.running = !anyPlaying;
+                } else if (anyPlaying) {
+                    c.policy.ended = false;
+                    if (mpIsPlaying(c)) mpPause(c);
+                } else mpStart(c);
             }
-            updateCellChrome();
+            scheduleWallSave();
             showControls();
         });
         playPauseAllButton.setContentDescription("全部暂停");
@@ -2955,6 +2985,130 @@ public class MainActivity extends AppCompatActivity {
                 }).show();
     }
 
+    private static final int AUTO_STEP = 42;
+
+    private void invalidatePlan() {
+        ++planEpoch;
+        planning = false;
+        for (Cell c : cells) if (c != null) c.policy.last = 0;
+    }
+
+    private boolean canAdvance(Cell c) {
+        return playing && playbackForeground && policyResumed && hasWindowFocus()
+                && !windowProbePending && pendingZoomWork == null && dragToken == null
+                && !dividers.dragging() && !c.shuffleLocked && !c.userSeeking
+                && !c.gestures.busy() && c.boostOwner == null && !c.stale && c.mp != null
+                && (zoomed < 0 || zoomed == c.slot)
+                && !(singleMode() && abA >= 0 && abB > abA);
+    }
+
+    private void tickPolicies() {
+        if (!playing || !policyResumed || assignedCount == 0 || planning) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        int[] due = new int[assignedCount];
+        boolean any = false;
+        for (int i=0; i<assignedCount; i++) {
+            Cell c = cells[i];
+            int type = c.policy.effective(prefs);
+            if (type < WallPolicy.NEXT) continue;
+            boolean allowed = canAdvance(c);
+            if (c.policy.due(type, c.policy.period(prefs), now, allowed,
+                    allowed && type == WallPolicy.TIMED && mpIsPlaying(c))) {
+                due[i] = type;
+                any = true;
+            }
+        }
+        if (!any) return;
+
+        // 先按文件夹顺序预留，再由随机选择器分配余下文件。后台只访问快照。
+        Cell[] snapshot = java.util.Arrays.copyOf(cells, assignedCount);
+        List<MediaItem> current = new ArrayList<>();
+        for (Cell c : snapshot) current.add(c.current);
+        List<MediaItem> library = new ArrayList<>(allItems);
+        Map<Long,List<MediaItem>> dirs = new HashMap<>();
+        for (int i=0; i<due.length; i++) if (due[i] == WallPolicy.NEXT) {
+            long id = current.get(i).bucketId;
+            if (!dirs.containsKey(id)) for (MediaFolder folder : folders) {
+                if (folder.id == id) { dirs.put(id, new ArrayList<>(folder.items)); break; }
+            }
+        }
+        java.util.Set<String> favorites = prefs.favoriteIds();
+        java.util.Set<Long> hidden = Prefs.parseFolders(prefs.excludedFolders()).keySet();
+        java.util.Set<String> recent = new java.util.HashSet<>(recentWall);
+        int mode = shuffleMode, request = windowRequest, epoch = ++planEpoch;
+        boolean randomPosition = shufflePosition;
+        planning = true;
+        pool.execute(() -> {
+            MediaItem[] next = new MediaItem[due.length];
+            java.util.Set<Long> reserved = new java.util.HashSet<>();
+            List<WallShuffle.Candidate> occupied = new ArrayList<>();
+            for (MediaItem item : current) {
+                reserved.add(item.id);
+                occupied.add(localCandidate(item,false));
+            }
+            boolean[] skip = new boolean[due.length];
+            boolean needRandom = false;
+            for (int i=0; i<due.length; i++) {
+                skip[i] = due[i] < WallPolicy.RANDOM;
+                needRandom |= !skip[i];
+                if (due[i] != WallPolicy.NEXT) continue;
+                MediaItem old = current.get(i);
+                List<MediaItem> list = dirs.get(old.bucketId);
+                if (list == null || hidden.contains(old.bucketId)) continue;
+                int start = list.indexOf(old);
+                if (start < 0) continue;
+                for (int j=1; j<list.size(); j++) {
+                    MediaItem it = list.get((start+j)%list.size());
+                    if (java.util.Objects.equals(it.relDir,old.relDir) && reserved.add(it.id)) {
+                        next[i] = it;
+                        break;
+                    }
+                }
+            }
+            if (needRandom) {
+                List<WallShuffle.Candidate> candidates = new ArrayList<>();
+                Map<String,MediaItem> lookup = new HashMap<>();
+                for (MediaItem it : library) {
+                    if (reserved.contains(it.id) || hidden.contains(it.bucketId)) continue;
+                    WallShuffle.Candidate candidate = localCandidate(it, favorites.contains(Long.toString(it.id)));
+                    candidates.add(candidate);
+                    lookup.put(candidate.key,it);
+                }
+                Map<Integer,String> plan = WallShuffle.plan(candidates,occupied,skip,mode,recent,wallRandom);
+                for (Map.Entry<Integer,String> e : plan.entrySet()) next[e.getKey()] = lookup.get(e.getValue());
+            }
+            ui.post(() -> {
+                if (epoch != planEpoch) return;
+                planning = false;
+                if (!playing || request != windowRequest || assignedCount != snapshot.length) return;
+                for (int i=0; i<assignedCount; i++) if (snapshot[i] != cells[i]) return;
+                boolean changed = false;
+                for (int i=0; i<due.length; i++) {
+                    Cell c = snapshot[i];
+                    if (due[i] == 0 || !canAdvance(c) || c.policy.effective(prefs) != due[i]) continue;
+                    if (!c.policy.ended && (due[i] != WallPolicy.TIMED || !mpIsPlaying(c)
+                            || c.policy.elapsed < c.policy.period(prefs)*1000L)) continue;
+                    if (next[i] == null) {
+                        c.policy.exhausted = true;
+                        c.policy.ended = false;
+                        flashHud("第 " + (i+1) + " 路暂无候选，自动换片已暂停");
+                        continue;
+                    }
+                    if (!changed) savePositions();
+                    replacePlayingVideo(i,c,next[i],AUTO_STEP,true,
+                            due[i] != WallPolicy.NEXT && randomPosition);
+                    changed |= cells[i] != c;
+                }
+                if (changed) {
+                    applyCellChromeInsets();
+                    syncSingleButtons();
+                    updateCellChrome();
+                    scheduleWallSave();
+                }
+            });
+        });
+    }
+
     private void shuffleWall() {
         if (!canManageWindows() || windowProbePending) return;
         finishZoomWork();
@@ -3055,8 +3209,9 @@ public class MainActivity extends AppCompatActivity {
         }
         // 新 Cell 隔离旧纹理播放器的迟到回调。
         Cell fresh = new Cell();
-        fresh.resumeAfterSwipe = mpIsPlaying(old);
+        fresh.resumeAfterSwipe = step == AUTO_STEP || mpIsPlaying(old);
         fresh.shuffleLocked = old.shuffleLocked;
+        fresh.policy.configure(old.policy.mode, old.policy.seconds);
         fresh.channel.copyLevels(old.channel);
         fresh.randomStart = randomPosition;
         fresh.preservePause = batch && old.mp != null && !fresh.resumeAfterSwipe;
@@ -4816,6 +4971,7 @@ public class MainActivity extends AppCompatActivity {
             if (saved!=null) {
                 c.restored=saved.rows.get(kept.get(i));
                 c.shuffleLocked=c.restored.locked;
+                c.policy.configure(c.restored.policy,c.restored.interval);
                 c.channel.level=c.restored.level;
                 c.channel.audible=c.restored.audible;
                 c.preservePause=!c.restored.running;
@@ -5064,7 +5220,7 @@ public class MainActivity extends AppCompatActivity {
     private void rememberNoRemind(boolean checked) {
         if (!checked) return;
         prefs.setPreflightCheck(false);
-        toast("已关闭起播前检查，可在「设置 → 排布与显示」里重新打开");
+        toast("已关闭起播前检查，可在「设置 → 布局与画面」里重新打开");
     }
 
     /** 起不来之后的降级建议：留 2 路，把后两格让出来（解码器耗尽通常先打到后起播的格）。 */
@@ -5278,6 +5434,7 @@ public class MainActivity extends AppCompatActivity {
                     String info = PlayerUi.time(mpPosition(c)) + " / "
                             + PlayerUi.time(c.mp == null ? c.current.durationMs : mpDuration(c))
                             + "\n" + status + (i == focused ? " · 当前" : "");
+                    info += " · " + c.policy.label(prefs);
                     rows.add(new VideoPreviewAdapter.Entry(c.current,
                             (i + 1) + (c.shuffleLocked ? "  🔒 " : "  ") + c.name, info, i == focused));
                 }
@@ -5388,8 +5545,9 @@ public class MainActivity extends AppCompatActivity {
         actions.add("更换视频源");
         actions.add("从收藏夹换源");
         actions.add(starred ? "取消收藏" : "收藏视频");
-        actions.add(owner.shuffleLocked ? "解除随机锁定" : "锁定窗口（不参与随机刷新）");
+        actions.add(owner.shuffleLocked ? "解除换片锁定" : "锁定窗口（暂停自动换片）");
         actions.add("画面比例与缩放");
+        actions.add("播放策略 · " + owner.policy.label(prefs));
         if (assignedCount > 1) actions.add("关闭窗口（不删除文件）");
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · " + owner.name)
@@ -5410,12 +5568,25 @@ public class MainActivity extends AppCompatActivity {
                         case 4:
                             scheduleWallSave();
                             owner.shuffleLocked = !owner.shuffleLocked;
+                            owner.policy.last = 0;
+                            owner.policy.ended = false;
+                            owner.policy.exhausted = false;
                             showWindowManager();
                             break;
                         case 5:
                             showPictureMode(owner);
                             break;
                         case 6:
+                            WallPolicy.choose(this, "第 " + (owner.slot + 1) + " 路 · 播放策略",
+                                    owner.policy.mode, owner.policy.period(prefs), false, (type, seconds) -> {
+                                if (!liveOwner(owner)) return;
+                                owner.policy.configure(type, seconds);
+                                mpSetLooping(owner, owner.policy.effective(prefs) == WallPolicy.LOOP);
+                                scheduleWallSave();
+                                showWindowManager();
+                            });
+                            break;
+                        case 7:
                             removePlayingWindow(owner);
                             showWindowManager();
                             break;
@@ -5690,6 +5861,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitPlayMode() {
+        invalidatePlan();
         saveWall();
         dividers.clearLayout();
         ++windowRequest;
@@ -5768,7 +5940,7 @@ public class MainActivity extends AppCompatActivity {
             if (c.pendingSpeedOwner != mp) c.pendingSpeedOwner = null;
             c.mp = mp;
             c.sb.setMax(Math.max(1, mpDuration(c)));
-            mpSetLooping(c, prefs.loopEach());
+            mpSetLooping(c, c.policy.effective(prefs) == WallPolicy.LOOP);
 
             // 「继续播放」：把这一路拉回上次看到的位置。
             // 判据和写入端一致 —— 太靠近结尾就当作已看完，从头开始。
@@ -5808,13 +5980,19 @@ public class MainActivity extends AppCompatActivity {
             syncAsr();
         });
         c.vv.setOnCompletionListener(completed -> {
-            if (c.stale || c.mp != completed || c.slot < 0 || c.slot >= cells.length
-                    || cells[c.slot] != c || c.boostOwner != completed) return;
-            // 结束回调中只登记恢复请求，不触发任何播放操作。
-            c.pendingSpeedOwner = completed;
-            c.boostOwner = null;
-            if (c.gestures != null) c.gestures.cancel();
-            hideCellGestureTip(c);
+            if (!playing || c.stale || c.mp != completed || c.slot < 0
+                    || c.slot >= assignedCount || cells[c.slot] != c) return;
+            if (c.boostOwner == completed) {
+                c.pendingSpeedOwner = completed;
+                c.boostOwner = null;
+                c.gestures.cancel();
+                hideCellGestureTip(c);
+            }
+            c.policy.last = 0;
+            c.policy.ended = policyResumed && playbackForeground && !c.shuffleLocked
+                    && !c.policy.exhausted && c.policy.effective(prefs) >= WallPolicy.NEXT
+                    && !(singleMode() && abA >= 0 && abB > abA);
+            scheduleWallSave();
         });
         c.vv.setVideoURI(it.uri());
         if (c.restored == null) c.vv.setMode(prefs.pictureMode());
@@ -5862,10 +6040,17 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean pendingPlayback(Cell c) {
+        return c != null && !c.stale && c.current != null && c.mp == null
+                && !c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay());
+    }
+
     private void mpPause(Cell c) {
         if (c == null || c.mp == null) return;
         if (c.boostOwner != null && c.gestures != null) c.gestures.cancel();
         try {
+            c.policy.last = 0;
+            c.policy.ended = false;
             c.mp.pause();
         } catch (Throwable ignored) {
         }
@@ -5874,6 +6059,8 @@ public class MainActivity extends AppCompatActivity {
     private void mpStart(Cell c) {
         if (!playing || !playbackForeground || c == null || c.mp == null || c.stale) return;
         try {
+            if (c.policy.ended || c.policy.exhausted) c.policy.restart();
+            c.policy.last = 0;
             c.mp.start();
             if (c.pendingSpeedOwner == c.mp) restorePendingSpeed(c);
         } catch (Throwable ignored) {
@@ -5883,6 +6070,8 @@ public class MainActivity extends AppCompatActivity {
     private void mpSeekTo(Cell c, int ms) {
         if (c == null || c.mp == null) return;
         try {
+            if (c.policy.ended) c.policy.restart();
+            c.policy.last = 0;
             c.mp.seekTo(ms);
         } catch (Throwable ignored) {
         }
@@ -6099,7 +6288,7 @@ public class MainActivity extends AppCompatActivity {
             boolean hasVideo = c.mp != null;
             if (zoomed >= 0 && zoomed != i) continue;
             boolean paused = hasVideo && !mpIsPlaying(c);
-            if (hasVideo && !paused) anyPlaying = true;
+            if ((hasVideo && !paused) || pendingPlayback(c)) anyPlaying = true;
 
             c.sb.setVisibility(!c.secondary && (controlsVisible || alwaysSeek)
                     && hasVideo ? View.VISIBLE : View.GONE);
@@ -6179,6 +6368,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onTick() {
+        tickPolicies();
         if (android.os.SystemClock.elapsedRealtime()-lastWallSave >= 10000) saveWall();
         for (Cell c : cells) {
             if (c == null || c.mp == null || (zoomed >= 0 && c.slot != zoomed)) continue;

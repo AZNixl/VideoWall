@@ -10,6 +10,7 @@ final class WallSession {
         long id, added, bytes;
         int position, mode;
         int level=100, audible=100;
+        int policy, interval;
         boolean running, locked;
         float scale, x, y;
 
@@ -20,6 +21,8 @@ final class WallSession {
         }
 
         Row(JSONObject o) throws JSONException {
+            policy=WallPolicy.validMode(o.optInt("policy",0));
+            interval=policy==WallPolicy.TIMED ? WallPolicy.interval(o.optInt("interval",30)) : 0;
             level=Math.max(0,Math.min(100,o.optInt("level",100)));
             audible=Math.max(1,Math.min(100,o.optInt("audible",100)));
             id=o.getLong("id"); added=o.getLong("added"); bytes=o.getLong("bytes");
@@ -36,6 +39,7 @@ final class WallSession {
 
         JSONObject json() throws JSONException {
             return new JSONObject().put("id",id).put("added",added).put("bytes",bytes)
+                    .put("policy",policy).put("interval",interval)
                     .put("level",level).put("audible",audible)
                     .put("ms",position).put("mode",mode).put("play",running).put("lock",locked)
                     .put("scale",scale).put("x",x).put("y",y);

@@ -228,12 +228,22 @@ public final class Prefs {
         sp.edit().putBoolean("autoplay", v).apply();
     }
 
+    int defaultPolicy() {
+        int type=WallPolicy.validMode(sp.getInt("wallPolicy",0));
+        return type==0 ? (loopEach() ? WallPolicy.LOOP : WallPolicy.STOP) : type;
+    }
+    int rotationSeconds() { return WallPolicy.interval(sp.getInt("rotationSeconds",30)); }
+    void setDefaultPolicy(int type,int seconds) {
+        sp.edit().putInt("wallPolicy",type).putBoolean("loop",type==WallPolicy.LOOP)
+                .putInt("rotationSeconds",WallPolicy.interval(seconds)).apply();
+    }
+
     public boolean loopEach() {
         return sp.getBoolean("loop", false);
     }
 
     public void setLoopEach(boolean v) {
-        sp.edit().putBoolean("loop", v).apply();
+        setDefaultPolicy(v ? WallPolicy.LOOP : WallPolicy.STOP, rotationSeconds());
     }
 
     public boolean keepScreenOn() {
