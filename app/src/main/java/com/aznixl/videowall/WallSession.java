@@ -11,6 +11,7 @@ final class WallSession {
         int position, mode;
         int level=100, audible=100;
         int policy, interval;
+        int sourceOverride=-1, positionOverride=-1;
         boolean running, locked;
         float scale, x, y;
 
@@ -22,6 +23,10 @@ final class WallSession {
 
         Row(JSONObject o) throws JSONException {
             policy=WallPolicy.validMode(o.optInt("policy",0));
+            sourceOverride=o.optInt("sourceOverride",-1);
+            positionOverride=o.optInt("positionOverride",-1);
+            if (sourceOverride<0 || sourceOverride>2) sourceOverride=-1;
+            if (positionOverride<0 || positionOverride>1) positionOverride=-1;
             interval=policy==WallPolicy.TIMED ? WallPolicy.interval(o.optInt("interval",30)) : 0;
             level=Math.max(0,Math.min(100,o.optInt("level",100)));
             audible=Math.max(1,Math.min(100,o.optInt("audible",100)));
@@ -40,6 +45,7 @@ final class WallSession {
         JSONObject json() throws JSONException {
             return new JSONObject().put("id",id).put("added",added).put("bytes",bytes)
                     .put("policy",policy).put("interval",interval)
+                    .put("sourceOverride",sourceOverride).put("positionOverride",positionOverride)
                     .put("level",level).put("audible",audible)
                     .put("ms",position).put("mode",mode).put("play",running).put("lock",locked)
                     .put("scale",scale).put("x",x).put("y",y);

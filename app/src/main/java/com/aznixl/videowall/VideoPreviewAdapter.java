@@ -25,12 +25,15 @@ final class VideoPreviewAdapter extends BaseAdapter {
         void open(MediaItem item);
         void favorite(MediaItem item);
         void close(MediaItem item);
+        void quick(MediaItem item, int action);
     }
 
     static final class Entry {
         final MediaItem item;
         final String title, detail;
         final boolean highlighted;
+        String policy;
+        boolean locked;
 
         Entry(MediaItem item, String title, String detail, boolean highlighted) {
             this.item = item;
@@ -87,6 +90,7 @@ final class VideoPreviewAdapter extends BaseAdapter {
         final ImageView preview;
         final TextView title, detail, star, action;
         Entry bound;
+        TextView strategy, lock;
         float startX, startY;
         int direction;
         boolean active;
@@ -124,7 +128,31 @@ final class VideoPreviewAdapter extends BaseAdapter {
             face.setOnClickListener(v -> {
                 if (bound != null) host.open(bound.item);
             });
+            if (allowClose) {
+                LinearLayout body = new LinearLayout(context);
+                body.setOrientation(LinearLayout.VERTICAL);
+                removeView(face);
+                body.addView(face,new LinearLayout.LayoutParams(-1,-2));
+                LinearLayout tools=new LinearLayout(context);
+                tools.setPadding(dp(8),0,dp(8),dp(4));
+                strategy=tool(tools,"策略",0,0);
+                lock=tool(tools,"锁定",1,60);
+                tool(tools,"⋮",3,46).setContentDescription("更多窗口操作");
+                body.addView(tools);
+                addView(body,new FrameLayout.LayoutParams(-1,-2));
+            }
             face.setOnTouchListener(this::touch);
+        }
+
+        private TextView tool(LinearLayout tools,String name,int code,int width) {
+            TextView button=label(code==3 ? 24 : 15,accent);
+            button.setGravity(Gravity.CENTER);
+            button.setText(name);
+            button.setMaxLines(2);
+            button.setBackground(WallUi.ripple(context,card,10,accent));
+            button.setOnClickListener(v->{ if (bound!=null) host.quick(bound.item,code); });
+            tools.addView(button,new LinearLayout.LayoutParams(dp(width),dp(48),width==0 ? 1f : 0f));
+            return button;
         }
 
         boolean starred() {
@@ -142,6 +170,12 @@ final class VideoPreviewAdapter extends BaseAdapter {
         void bind(Entry row) {
             reset();
             bound = row;
+            if (allowClose) {
+                strategy.setText(row.policy+"  ▾");
+                lock.setText(row.locked ? "解锁" : "锁定");
+                lock.setBackground(WallUi.ripple(context,row.locked ? selected : card,10,accent));
+                preview.setContentDescription("换源："+row.item.name);
+            }
             title.setText(row.title);
             detail.setText(row.detail);
             face.setBackground(WallUi.surface(context, row.highlighted ? selected : card, 12));
@@ -193,7 +227,10 @@ final class VideoPreviewAdapter extends BaseAdapter {
                 boolean swipe = direction == 1 && x > y * 1.5f
                         && x >= Math.max(dp(64), face.getWidth() * .28f);
                 reset();
-                if (tap) view.performClick();
+                if (tap && allowClose && e.getX()>=preview.getLeft() && e.getX()<preview.getRight()
+                        && e.getY()>=preview.getTop() && e.getY()<preview.getBottom())
+                    host.quick(row.item,2);
+                else if (tap) view.performClick();
                 else if (swipe && dx > 0) host.favorite(row.item);
                 else if (swipe && allowClose) host.close(row.item);
             }

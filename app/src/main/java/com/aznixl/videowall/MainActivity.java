@@ -218,6 +218,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean windowProbePending;
     private LinearLayout topBar;
     private Cell[] cells = new Cell[0];
+    private TextView autoButton;
     private ImageView audioButton;
     private ImageView layoutButton;
     /** 播放页顶栏的「播放/暂停」全局键（图标随在播状态变）。 */
@@ -319,7 +320,7 @@ public class MainActivity extends AppCompatActivity {
         TextView placeholder;
         TextView error;
         TextView stateIcon;
-        TextView badge;
+        TextView badge, policyTag;
         TextView nameLabel;
         LinearLayout ctrlStrip;
         LinearLayout bottomOverlay;
@@ -573,7 +574,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         ++prepareRequest;
-        for (Cell c : cells) if (c != null) c.policy.ended = false;
+        for (Cell c : cells) if (c != null) c.policy.ended = c.policy.waitingAtEnd = false;
         saveWall();
         playbackForeground = false;
         for (Cell c : cells) {
@@ -625,6 +626,8 @@ public class MainActivity extends AppCompatActivity {
             if (c.restored!=null) {
                 c.restored.locked=c.shuffleLocked;
                 c.restored.policy=c.policy.mode;
+                c.restored.sourceOverride=c.policy.sourceOverride;
+                c.restored.positionOverride=c.policy.positionOverride;
                 c.restored.interval=c.policy.seconds;
                 c.restored.level=c.channel.level;
                 c.restored.audible=c.channel.audible;
@@ -638,6 +641,8 @@ public class MainActivity extends AppCompatActivity {
             row.level = c.channel.level;
             row.audible = c.channel.audible;
             row.policy = c.policy.mode;
+            row.sourceOverride = c.policy.sourceOverride;
+            row.positionOverride = c.policy.positionOverride;
             row.interval = c.policy.seconds;
             wall.rows.add(row);
         }
@@ -2393,6 +2398,15 @@ public class MainActivity extends AppCompatActivity {
         });
         playPauseAllButton.setContentDescription("全部暂停");
         keys.addView(playPauseAllButton);
+        autoButton = new TextView(this);
+        autoButton.setText("自动换片");
+        autoButton.setTextSize(16);
+        autoButton.setTextColor(Color.WHITE);
+        autoButton.setGravity(Gravity.CENTER);
+        autoButton.setPadding(d(10),0,d(10),0);
+        autoButton.setBackground(WallUi.ripple(this,PlayerUi.CHIP,14,Color.WHITE));
+        autoButton.setOnClickListener(v -> autoPanel(null));
+        keys.addView(autoButton,new LinearLayout.LayoutParams(-2,d(44)));
 
         // 全部重播
         keys.addView(pillIconFlat(R.drawable.ic_replay, v -> {
@@ -2420,7 +2434,7 @@ public class MainActivity extends AppCompatActivity {
                         dialog.dismiss();
                     })
                     .setNeutralButton("窗口管理", (dialog, which) -> showWindowManager())
-                    .setPositiveButton("随机刷新", (dialog, which) -> showShuffleOptions())
+                    .setPositiveButton("随机一次", (dialog, which) -> showShuffleOptions())
                     .show();
         });
         layoutButton.setOnLongClickListener(v -> {
@@ -2592,6 +2606,15 @@ public class MainActivity extends AppCompatActivity {
         metaRow.setGravity(Gravity.CENTER_VERTICAL);
         metaRow.setPadding(d(4), 0, d(4), d(2));
         metaRow.addView(c.badge);
+        c.policyTag = new TextView(this);
+        c.policyTag.setTextSize(14);
+        c.policyTag.setSingleLine(true);
+        c.policyTag.setGravity(Gravity.CENTER);
+        c.policyTag.setPadding(d(5),0,d(5),0);
+        c.policyTag.setBackground(WallUi.ripple(this,PlayerUi.SCRIM,8,Color.WHITE));
+        c.policyTag.setOnClickListener(v -> autoPanel(c));
+        c.policyTag.setVisibility(View.GONE);
+        metaRow.addView(c.policyTag,new LinearLayout.LayoutParams(-2,d(32)));
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0, -2, 1f);
         metaLp.setMargins(d(5), 0, 0, 0);
         metaRow.addView(c.nameLabel, metaLp);
@@ -2950,6 +2973,157 @@ public class MainActivity extends AppCompatActivity {
                 "local:" + item.bucketId + ":" + item.relDir, favorite);
     }
 
+    private android.widget.RadioGroup autoChoices(LinearLayout parent,String heading,
+                                                   String[] labels,int selected) {
+        TextView title=mixerText(heading,15,MUTED);
+        title.setPadding(0,d(10),0,d(2));
+        parent.addView(title);
+        android.widget.RadioGroup group=new android.widget.RadioGroup(this);
+        for (String label:labels) {
+            android.widget.RadioButton option=new android.widget.RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setText(label);
+            option.setTextSize(16);
+            option.setMinHeight(d(44));
+            group.addView(option);
+        }
+        group.check(group.getChildAt(selected).getId());
+        parent.addView(group);
+        return group;
+    }
+
+    private int autoChoice(android.widget.RadioGroup group) {
+        return group.indexOfChild(group.findViewById(group.getCheckedRadioButtonId()));
+    }
+
+    private void autoPanel(Cell selected) {
+        if (!playing || assignedCount==0 || windowProbePending) {
+            if (playing) flashHud("正在选片，请稍后重试");
+            return;
+        }
+        finishZoomWork();
+        invalidatePlan();
+        Cell owner=selected!=null ? selected : cells[zoomed>=0 ? zoomed : focused];
+        Cell[] snapshot=java.util.Arrays.copyOf(cells,assignedCount);
+        int slot=owner.slot;
+        if (slot<0 || slot>=assignedCount || snapshot[slot]!=owner) return;
+        int type=owner.policy.effective(prefs);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(d(20),d(6),d(20),d(8));
+        boolean mixed=false;
+        for (Cell other:snapshot) {
+            if (other.shuffleLocked) continue;
+            if (other.policy.effective(prefs)!=type
+                    || other.policy.period(prefs)!=owner.policy.period(prefs)
+                    || other.policy.source(shuffleMode)!=owner.policy.source(shuffleMode)
+                    || other.policy.randomPosition(shufflePosition)!=owner.policy.randomPosition(shufflePosition)) {
+                mixed=true;
+                break;
+            }
+        }
+        String hint=(mixed ? "各路设置不同。 " : "")+"第 "+(slot+1)+" 路："+owner.policy.label(prefs);
+        if (owner.policy.exhausted) hint+="。无候选，请换来源后重新应用";
+        if (singleMode() && abA>=0 && abB>abA) hint+="。A-B 循环期间不自动换片";
+        if (owner.shuffleLocked) hint+="。已锁定，请先在窗口管理解锁";
+        box.addView(mixerText(hint+"。面板打开时暂停计时。",15,MUTED));
+        android.widget.RadioGroup scope=autoChoices(box,"应用范围",
+                new String[]{"全部未锁定窗口","仅第 "+(slot+1)+" 路"},
+                selected!=null || mixed || zoomed>=0 || assignedCount==1 ? 1 : 0);
+        com.google.android.material.materialswitch.MaterialSwitch enabled =
+                new com.google.android.material.materialswitch.MaterialSwitch(this);
+        enabled.setText("启用自动换片");
+        enabled.setTextSize(17);
+        enabled.setMinHeight(d(50));
+        enabled.setChecked(type>=WallPolicy.NEXT);
+        box.addView(enabled,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout options=new LinearLayout(this);
+        options.setOrientation(LinearLayout.VERTICAL);
+        box.addView(options);
+        android.widget.RadioGroup method=autoChoices(options,"换片方式",
+                new String[]{"定时随机","播完随机","播完顺序 · 同文件夹"},
+                type==WallPolicy.NEXT ? 2 : type==WallPolicy.RANDOM ? 1 : 0);
+        int[] seconds={owner.policy.period(prefs)};
+        TextView interval=mixerText("",17,ACCENT);
+        interval.setMinHeight(d(48));
+        interval.setGravity(Gravity.CENTER);
+        interval.setBackground(WallUi.ripple(this,CHIP,12,ACCENT));
+        Runnable timeLabel=()->interval.setText("每 "+seconds[0]+" 秒换片   ▾");
+        timeLabel.run();
+        interval.setOnClickListener(v->WallPolicy.chooseSeconds(this,seconds[0],(t,n)->{
+            seconds[0]=n;
+            timeLabel.run();
+        }));
+        options.addView(interval,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout randomBox=new LinearLayout(this);
+        randomBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(randomBox);
+        android.widget.RadioGroup source=autoChoices(randomBox,"随机来源",
+                Prefs.RANDOM_NAMES,owner.policy.source(shuffleMode));
+        CheckBox position=new CheckBox(this);
+        position.setText("随机起播位置");
+        position.setChecked(owner.policy.randomPosition(shufflePosition));
+        randomBox.addView(position);
+        TextView note=mixerText("",14,MUTED);
+        box.addView(note);
+        Runnable sync=()->{
+            boolean on=enabled.isChecked();
+            options.setVisibility(on ? View.VISIBLE : View.GONE);
+            interval.setVisibility(autoChoice(method)==0 ? View.VISIBLE : View.GONE);
+            randomBox.setVisibility(on && autoChoice(method)==2 ? View.GONE : View.VISIBLE);
+            note.setText(on ? "应用后覆盖所选范围的策略。暂停的视频不会自动起播。"
+                    : "应用关闭仅停止自动换片，保留单片循环。只换一次不修改策略。");
+        };
+        sync.run();
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(box);
+        androidx.appcompat.app.AlertDialog panel=new MaterialAlertDialogBuilder(this)
+                .setTitle("自动换片").setView(scroll).setNegativeButton("取消",null)
+                .setNeutralButton("随机一次",null).setPositiveButton("应用",null).create();
+        panel.show();
+        android.widget.Button once=panel.getButton(-3);
+        Runnable toggleOnce=()->once.setVisibility(randomBox.getVisibility());
+        toggleOnce.run();
+        method.setOnCheckedChangeListener((v,id)->{ sync.run(); toggleOnce.run(); });
+        enabled.setOnCheckedChangeListener((v,on)->{ sync.run(); toggleOnce.run(); });
+        View.OnClickListener submit=v->{
+            if (!playing || assignedCount!=snapshot.length || windowProbePending) {
+                panel.dismiss(); return;
+            }
+            for (int i=0;i<assignedCount;i++) if (snapshot[i]!=cells[i]) {
+                panel.dismiss(); toast("窗口已变化，请重新选择"); return;
+            }
+            boolean all=autoChoice(scope)==0;
+            int count=0;
+            for (Cell c:snapshot) if ((all || c==owner) && !c.shuffleLocked) count++;
+            if (count==0) { toast("所选窗口已锁定，请先解锁"); return; }
+            invalidatePlan();
+            panel.dismiss();
+            int src=autoChoice(source);
+            if (v==once) {
+                if (zoomed>=0) { restoreFromZoom(); finishZoomWork(); }
+                shuffleWall(all ? -1 : slot,src,position.isChecked());
+                return;
+            }
+            int next=new int[]{WallPolicy.TIMED,WallPolicy.RANDOM,WallPolicy.NEXT}[autoChoice(method)];
+            for (Cell c:snapshot) {
+                if ((!all && c!=owner) || c.shuffleLocked) continue;
+                if (!enabled.isChecked() && !c.policy.automatic(prefs)) continue;
+                boolean retryEnded = c.policy.exhausted && c.policy.waitingAtEnd;
+                c.policy.configure(enabled.isChecked() ? next : WallPolicy.STOP,seconds[0]);
+                if (enabled.isChecked() && retryEnded) c.policy.ended=true;
+                if (enabled.isChecked() && next!=WallPolicy.NEXT)
+                    c.policy.setSource(src,position.isChecked() ? 1 : 0);
+                mpSetLooping(c,false);
+            }
+            showControls();
+            scheduleWallSave();
+            flashHud(enabled.isChecked() ? "已应用到 "+count+" 路 · "+WallPolicy.NAMES[next] : "已关闭所选范围自动换片");
+        };
+        once.setOnClickListener(submit);
+        panel.getButton(-1).setOnClickListener(submit);
+    }
+
     private void showShuffleOptions() {
         if (!canManageWindows()) return;
         LinearLayout box = new LinearLayout(this);
@@ -2976,7 +3150,7 @@ public class MainActivity extends AppCompatActivity {
         scroll.addView(box);
         new MaterialAlertDialogBuilder(this).setTitle("刷新未锁定窗口")
                 .setView(scroll).setNegativeButton("取消", null)
-                .setPositiveButton("随机刷新", (dialog, which) -> {
+                .setPositiveButton("随机一次", (dialog, which) -> {
                     int selected = group.indexOfChild(group.findViewById(group.getCheckedRadioButtonId()));
                     if (selected < 0) return;
                     shuffleMode = selected;
@@ -3035,8 +3209,13 @@ public class MainActivity extends AppCompatActivity {
         java.util.Set<String> favorites = prefs.favoriteIds();
         java.util.Set<Long> hidden = Prefs.parseFolders(prefs.excludedFolders()).keySet();
         java.util.Set<String> recent = new java.util.HashSet<>(recentWall);
-        int mode = shuffleMode, request = windowRequest, epoch = ++planEpoch;
-        boolean randomPosition = shufflePosition;
+        int request = windowRequest, epoch = ++planEpoch;
+        int[] sources = new int[due.length];
+        boolean[] randomPositions = new boolean[due.length];
+        for (int i=0;i<due.length;i++) {
+            sources[i]=snapshot[i].policy.source(shuffleMode);
+            randomPositions[i]=snapshot[i].policy.randomPosition(shufflePosition);
+        }
         planning = true;
         pool.execute(() -> {
             MediaItem[] next = new MediaItem[due.length];
@@ -3066,16 +3245,31 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             if (needRandom) {
-                List<WallShuffle.Candidate> candidates = new ArrayList<>();
-                Map<String,MediaItem> lookup = new HashMap<>();
-                for (MediaItem it : library) {
-                    if (reserved.contains(it.id) || hidden.contains(it.bucketId)) continue;
-                    WallShuffle.Candidate candidate = localCandidate(it, favorites.contains(Long.toString(it.id)));
-                    candidates.add(candidate);
-                    lookup.put(candidate.key,it);
+                // 优先处理限制较多的文件夹和收藏夹，最后分配全库候选。
+                for (int source : new int[]{WallShuffle.FOLDER,WallShuffle.FAVORITES,WallShuffle.LIBRARY}) {
+                    boolean[] excluded = skip.clone();
+                    boolean needed = false;
+                    for (int i=0;i<due.length;i++) {
+                        excluded[i] |= sources[i]!=source;
+                        if (!excluded[i]) needed=true;
+                    }
+                    if (!needed) continue;
+                    List<WallShuffle.Candidate> candidates = new ArrayList<>();
+                    Map<String,MediaItem> lookup = new HashMap<>();
+                    for (MediaItem it : library) {
+                        if (reserved.contains(it.id) || hidden.contains(it.bucketId)) continue;
+                        WallShuffle.Candidate candidate = localCandidate(it,
+                                favorites.contains(Long.toString(it.id)));
+                        candidates.add(candidate);
+                        lookup.put(candidate.key,it);
+                    }
+                    Map<Integer,String> plan = WallShuffle.plan(candidates,occupied,
+                            excluded,source,recent,wallRandom);
+                    for (Map.Entry<Integer,String> e : plan.entrySet()) {
+                        MediaItem chosen=lookup.get(e.getValue());
+                        if (chosen!=null && reserved.add(chosen.id)) next[e.getKey()]=chosen;
+                    }
                 }
-                Map<Integer,String> plan = WallShuffle.plan(candidates,occupied,skip,mode,recent,wallRandom);
-                for (Map.Entry<Integer,String> e : plan.entrySet()) next[e.getKey()] = lookup.get(e.getValue());
             }
             ui.post(() -> {
                 if (epoch != planEpoch) return;
@@ -3089,14 +3283,15 @@ public class MainActivity extends AppCompatActivity {
                     if (!c.policy.ended && (due[i] != WallPolicy.TIMED || !mpIsPlaying(c)
                             || c.policy.elapsed < c.policy.period(prefs)*1000L)) continue;
                     if (next[i] == null) {
+                        c.policy.waitingAtEnd = c.policy.ended;
                         c.policy.exhausted = true;
                         c.policy.ended = false;
-                        flashHud("第 " + (i+1) + " 路暂无候选，自动换片已暂停");
+                        flashHud("第 " + (i+1) + " 路无候选，点状态标签更换来源");
                         continue;
                     }
                     if (!changed) savePositions();
                     replacePlayingVideo(i,c,next[i],AUTO_STEP,true,
-                            due[i] != WallPolicy.NEXT && randomPosition);
+                            due[i] != WallPolicy.NEXT && randomPositions[i]);
                     changed |= cells[i] != c;
                 }
                 if (changed) {
@@ -3110,6 +3305,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void shuffleWall() {
+        shuffleWall(-1,shuffleMode,shufflePosition);
+    }
+
+    private void shuffleWall(int only,int mode,boolean randomPosition) {
         if (!canManageWindows() || windowProbePending) return;
         finishZoomWork();
         final Cell[] snapshot = java.util.Arrays.copyOf(cells, assignedCount);
@@ -3120,14 +3319,13 @@ public class MainActivity extends AppCompatActivity {
             Cell c = snapshot[i];
             if (c.current == null) return;
             current.add(localCandidate(c.current, false));
-            skip[i] = c.shuffleLocked || c.userSeeking || (c.mp == null && !c.stale);
+            skip[i] = (only>=0 && i!=only) || c.shuffleLocked || c.userSeeking || (c.mp == null && !c.stale);
             if (!skip[i]) eligible++;
         }
         if (eligible == 0) { flashHud("窗口均已锁定或正在加载"); return; }
         final int requested = eligible;
         final int request = ++windowRequest;
-        final int mode = shuffleMode;
-        final boolean randomPosition = shufflePosition;
+
         final List<MediaItem> library = new ArrayList<>(allItems);
         final Map<Long,String> hidden = Prefs.parseFolders(prefs.excludedFolders());
         final java.util.Set<String> favorites = prefs.favoriteIds();
@@ -3211,7 +3409,7 @@ public class MainActivity extends AppCompatActivity {
         Cell fresh = new Cell();
         fresh.resumeAfterSwipe = step == AUTO_STEP || mpIsPlaying(old);
         fresh.shuffleLocked = old.shuffleLocked;
-        fresh.policy.configure(old.policy.mode, old.policy.seconds);
+        fresh.policy.copyFrom(old.policy);
         fresh.channel.copyLevels(old.channel);
         fresh.randomStart = randomPosition;
         fresh.preservePause = batch && old.mp != null && !fresh.resumeAfterSwipe;
@@ -4972,6 +5170,7 @@ public class MainActivity extends AppCompatActivity {
                 c.restored=saved.rows.get(kept.get(i));
                 c.shuffleLocked=c.restored.locked;
                 c.policy.configure(c.restored.policy,c.restored.interval);
+                c.policy.setSource(c.restored.sourceOverride,c.restored.positionOverride);
                 c.channel.level=c.restored.level;
                 c.channel.audible=c.restored.audible;
                 c.preservePause=!c.restored.running;
@@ -5352,7 +5551,7 @@ public class MainActivity extends AppCompatActivity {
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(d(8), d(4), d(8), 0);
             TextView hint = new TextView(MainActivity.this);
-            hint.setText(active ? "左滑关闭窗口 · 右滑收藏 · 点击换源"
+            hint.setText(active ? "点预览换源 · 左滑关闭 · 右滑收藏"
                     : library ? "点击选择视频 · 右滑取消收藏" : "点击选择视频 · 右滑收藏");
             hint.setTextSize(14);
             hint.setTextColor(MUTED);
@@ -5360,7 +5559,7 @@ public class MainActivity extends AppCompatActivity {
             box.addView(hint);
             if (active) {
                 TextView shuffle = new TextView(MainActivity.this);
-                shuffle.setText("随机刷新未锁定窗口");
+                shuffle.setText("随机换一批（仅一次）");
                 shuffle.setGravity(Gravity.CENTER);
                 shuffle.setTextColor(ACCENT);
                 shuffle.setTextSize(16);
@@ -5434,9 +5633,14 @@ public class MainActivity extends AppCompatActivity {
                     String info = PlayerUi.time(mpPosition(c)) + " / "
                             + PlayerUi.time(c.mp == null ? c.current.durationMs : mpDuration(c))
                             + "\n" + status + (i == focused ? " · 当前" : "");
-                    info += " · " + c.policy.label(prefs);
-                    rows.add(new VideoPreviewAdapter.Entry(c.current,
-                            (i + 1) + (c.shuffleLocked ? "  🔒 " : "  ") + c.name, info, i == focused));
+                    if (c.policy.exhausted) info += " · 无候选";
+                    VideoPreviewAdapter.Entry row = new VideoPreviewAdapter.Entry(c.current,
+                            (i + 1) + "  " + c.name, info, i == focused);
+                    row.policy = c.policy.label(prefs);
+                    if (c.policy.effective(prefs)>=WallPolicy.RANDOM)
+                        row.policy += " · "+new String[]{"目录","全库","收藏"}[c.policy.source(shuffleMode)];
+                    row.locked = c.shuffleLocked;
+                    rows.add(row);
                 }
             } else {
                 for (MediaItem item : source) {
@@ -5477,6 +5681,26 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 prepareWindowVideo(item, replace);
             }
+        }
+
+        @Override public void quick(MediaItem item, int action) {
+            if (!active || !dialog.isShowing()) return;
+            Cell owner=activeOwner(item);
+            if (owner==null) return;
+            if (action==1) {
+                owner.shuffleLocked=!owner.shuffleLocked;
+                owner.policy.last=0;
+                owner.policy.exhausted=owner.policy.ended=false;
+                scheduleWallSave();
+                refresh();
+                return;
+            }
+            commitClose();
+            dialog.dismiss();
+            if (!liveOwner(owner)) return;
+            if (action==0) autoPanel(owner);
+            else if (action==2) chooseWindowFolder(owner);
+            else showWindowActions(owner);
         }
 
         @Override public void favorite(MediaItem item) {
@@ -5581,6 +5805,7 @@ public class MainActivity extends AppCompatActivity {
                                     owner.policy.mode, owner.policy.period(prefs), false, (type, seconds) -> {
                                 if (!liveOwner(owner)) return;
                                 owner.policy.configure(type, seconds);
+                                if (type == WallPolicy.INHERIT) owner.policy.setSource(-1,-1);
                                 mpSetLooping(owner, owner.policy.effective(prefs) == WallPolicy.LOOP);
                                 scheduleWallSave();
                                 showWindowManager();
@@ -6070,7 +6295,7 @@ public class MainActivity extends AppCompatActivity {
     private void mpSeekTo(Cell c, int ms) {
         if (c == null || c.mp == null) return;
         try {
-            if (c.policy.ended) c.policy.restart();
+            if (c.policy.ended || c.policy.waitingAtEnd) c.policy.restart();
             c.policy.last = 0;
             c.mp.seekTo(ms);
         } catch (Throwable ignored) {
@@ -6273,6 +6498,17 @@ public class MainActivity extends AppCompatActivity {
      * 设置里勾了「一直显示」才常驻。逐格控制条只在选中格 + 控制条可见时出现。
      */
     private void updateCellChrome() {
+        if (autoButton != null && controlsVisible) {
+            int count=0;
+            for (int j=0;j<assignedCount;j++) {
+                Cell item=cells[j];
+                if (item!=null && !item.shuffleLocked && !item.stale
+                        && !item.policy.exhausted && item.policy.automatic(prefs)) count++;
+            }
+            String label=count==0 ? "自动换片" : "自动换片 "+count+"/"+assignedCount;
+            if (!label.contentEquals(autoButton.getText())) autoButton.setText(label);
+            autoButton.setTextColor(count==0 ? Color.WHITE : PlayerUi.FOCUS);
+        }
         boolean alwaysSeek = prefs.showSeekBar();
         boolean alwaysName = prefs.showName();
         boolean alwaysBadge = prefs.showBadge();
@@ -6293,6 +6529,19 @@ public class MainActivity extends AppCompatActivity {
             c.sb.setVisibility(!c.secondary && (controlsVisible || alwaysSeek)
                     && hasVideo ? View.VISIBLE : View.GONE);
             c.badge.setVisibility(controlsVisible || alwaysBadge ? View.VISIBLE : View.GONE);
+            boolean tag = controlsVisible && i < assignedCount;
+            c.policyTag.setVisibility(tag ? View.VISIBLE : View.GONE);
+            if (tag) {
+                int width = c.root.getWidth();
+                c.policyTag.setMaxWidth(width > 0 ? Math.max(d(24),width-d(52)) : d(100));
+                c.policyTag.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                String state = c.stale ? "失败" : !hasVideo ? "加载中" :
+                        c.policy.status(prefs,c.shuffleLocked,!paused,canAdvance(c));
+                if (!state.contentEquals(c.policyTag.getText())) c.policyTag.setText(state);
+                c.policyTag.setTextColor(c.policy.exhausted || c.stale ? PlayerUi.ERROR :
+                        c.policy.automatic(prefs) && !c.shuffleLocked ? PlayerUi.FOCUS : Color.WHITE);
+                c.policyTag.setContentDescription("第 "+(i+1)+" 路，"+state+"，设置自动换片");
+            }
             boolean draggable = assignedCount > 1 && zoomed < 0 && i < assignedCount;
             c.badge.setClickable(draggable);
             c.badge.setLongClickable(draggable);

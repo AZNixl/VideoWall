@@ -7,10 +7,53 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 /** 每个窗口独立计时。换源只复制策略，不复制上一条的完成事件。 */
 final class WallPolicy {
     static final int INHERIT=0, STOP=1, LOOP=2, NEXT=3, RANDOM=4, TIMED=5;
-    static final String[] NAMES={"跟随全局设置","播完停止","单片循环","同文件夹顺序播放","随机播放","定时随机换片"};
+    static final String[] NAMES={"跟随全局设置","播完停止","单片循环","同文件夹顺序播放","播完随机换片","定时随机换片"};
     int mode, seconds;
+    // -1 表示沿用视频墙来源和随机起播设置。
+    int sourceOverride = -1, positionOverride = -1;
+
+    int source(int fallback) {
+        return sourceOverride >= 0 && sourceOverride <= 2 ? sourceOverride : fallback;
+    }
+
+    boolean randomPosition(boolean fallback) {
+        return positionOverride < 0 ? fallback : positionOverride == 1;
+    }
+
+    void setSource(int source, int position) {
+        sourceOverride = source >= 0 && source <= 2 ? source : -1;
+        positionOverride = position == 0 || position == 1 ? position : -1;
+    }
+
+    void copyFrom(WallPolicy old) {
+        configure(old.mode,old.seconds);
+        setSource(old.sourceOverride,old.positionOverride);
+    }
+
+    long remainingSeconds(Prefs prefs) {
+        return Math.max(0L,(period(prefs)*1000L-elapsed+999L)/1000L);
+    }
+
+    boolean automatic(Prefs prefs) {
+        return effective(prefs) >= NEXT;
+    }
+
+    String status(Prefs prefs, boolean locked, boolean running, boolean allowed) {
+        int type=effective(prefs);
+        if (locked) return "已锁定";
+        if (exhausted && type >= NEXT) return "无候选";
+        if (type==LOOP) return "循环";
+        if (type==STOP) return "播完停";
+        if (ended) return allowed ? "换片中" : "待换片";
+        if (type==TIMED) {
+            long left=remainingSeconds(prefs);
+            String value=left>=60 ? (left/60)+":"+(left%60<10 ? "0" : "")+(left%60) : left+"秒";
+            return running && allowed ? value : "Ⅱ "+value;
+        }
+        return type==NEXT ? "顺序" : "播完随机";
+    }
     long elapsed, last;
-    boolean ended, exhausted;
+    boolean ended, exhausted, waitingAtEnd;
 
     static int validMode(int v) { return v>=0 && v<NAMES.length ? v : INHERIT; }
     static int interval(int v) { return v>=5 && v<=86400 ? v : 30; }
@@ -27,7 +70,7 @@ final class WallPolicy {
     }
     void restart() {
         last=elapsed=0;
-        ended=exhausted=false;
+        ended=exhausted=waitingAtEnd=false;
     }
     boolean due(int type,int duration,long now,boolean allowed,boolean running) {
         long delta=last==0 ? 0 : Math.max(0,Math.min(1000,now-last));

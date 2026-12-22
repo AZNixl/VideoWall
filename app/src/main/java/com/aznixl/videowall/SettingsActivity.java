@@ -203,7 +203,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void settingsHome() {
         section("常用设置");
-        switchItem("自动播放", null,
+        switchItem("视频加载后自动播放", "仅控制是否自动起播，不会定时换片",
                 prefs.autoPlay(), prefs::setAutoPlay);
 
         policyItem();
@@ -352,7 +352,7 @@ public class SettingsActivity extends AppCompatActivity {
     private void policyItem() {
         int type=prefs.defaultPolicy();
         String detail=WallPolicy.NAMES[type]+(type==WallPolicy.TIMED ? " · "+prefs.rotationSeconds()+" 秒" : "");
-        action("默认播放策略",detail,()->WallPolicy.choose(this,"默认播放策略",type,
+        action("自动换片与默认播放策略",detail,()->WallPolicy.choose(this,"默认播放策略",type,
                 prefs.rotationSeconds(),true,(mode,seconds)->{
                     prefs.setDefaultPolicy(mode,seconds);
                     rebuildItems();
@@ -367,7 +367,7 @@ public class SettingsActivity extends AppCompatActivity {
                     prefs.setDefaultPolicy(prefs.defaultPolicy(),seconds);
                     rebuildItems();
                 }));
-        row("逐路设置","长按布局按钮，点视频选择播放策略。锁定阻止自动换片，不阻止单片循环。");
+        row("播放中快速设置","点击播放器顶部「自动换片」，可立即设置当前窗口或全部未锁定窗口。锁定后不会自动换源。");
         section("媒体库");
 
         switchItem("列表显示缩略图", "关掉可加快大媒体库的打开速度",
