@@ -20,6 +20,7 @@ public final class Prefs {
     public static final int LAYOUT_GRID = 0;   // 自适应宫格
     public static final int LAYOUT_ROW = 1;
     public static final int LAYOUT_COMPOSITE = 2;
+    public static final int LAYOUT_TOP_GRID = 3;
 
     // 音频
     public static final int AUDIO_ALL = 0;     // 全部视频同时出声
@@ -50,7 +51,7 @@ public final class Prefs {
 
     public int layoutMode() {
         int mode = sp.getInt("layout", LAYOUT_GRID);
-        return mode >= LAYOUT_GRID && mode <= LAYOUT_COMPOSITE ? mode : LAYOUT_GRID;
+        return mode >= LAYOUT_GRID && mode <= LAYOUT_TOP_GRID ? mode : LAYOUT_GRID;
     }
 
     public void setLayoutMode(int v) {

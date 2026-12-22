@@ -9,6 +9,13 @@ final class WallLayoutEngine {
     static final int GRID = 0;
     static final int ROW = 1;
     static final int COMPOSITE = 2;
+    static final int TOP_GRID = 3;
+
+    static boolean hasTopGrid(int n, int mode, boolean fill) {
+        if (n < 3) return false;
+        if (mode == TOP_GRID) return true;
+        return mode == GRID && (fill || n >= 4) && n % 2 == 1 && n != 9;
+    }
 
     static final class Box {
         final int x, y, width, height;
@@ -54,7 +61,7 @@ final class WallLayoutEngine {
             return plan;
         }
 
-        int n = !fill && active < 4 && mode != COMPOSITE
+        int n = !fill && active < 4 && mode != COMPOSITE && mode != TOP_GRID
                 ? Math.min(4, capacity) : active;
         int[] ids = new int[n];
         boolean[] taken = new boolean[n];
@@ -69,6 +76,29 @@ final class WallLayoutEngine {
         if (n == 1) {
             plan.columns = plan.rows = 1;
             plan.boxes[ids[0]] = new Box(0, 0, width, height, false);
+            return plan;
+        }
+
+        if (hasTopGrid(active, mode, fill)) {
+            int top = Math.max(1, Math.min((int) Math.round(width * 9.0 / 16),
+                    (int) Math.round(height * 0.42)));
+            plan.boxes[ids[0]] = new Box(0, 0, width, top, false);
+            int rest = n - 1;
+            int cols = rest == 2 ? 2 : (int) Math.ceil(Math.sqrt(rest));
+            if (height > width && rest > 2) cols = (rest + cols - 1) / cols;
+            if (rest == 8) cols = height > width ? 2 : 4;
+            int rows = (rest + cols - 1) / cols;
+            plan.columns = cols;
+            plan.rows = rows + 1;
+            for (int r = 0; r < rows; r++) {
+                int count = Math.min(cols, rest - r * cols);
+                int y0 = top + cut(height - top, r, rows);
+                int y1 = top + cut(height - top, r + 1, rows);
+                for (int c = 0; c < count; c++) {
+                    plan.boxes[ids[1 + r * cols + c]] = new Box(
+                            cut(width, c, count), y0, cut(width, c + 1, count), y1, false);
+                }
+            }
             return plan;
         }
 

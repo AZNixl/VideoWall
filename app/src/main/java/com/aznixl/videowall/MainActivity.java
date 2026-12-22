@@ -455,7 +455,7 @@ public class MainActivity extends AppCompatActivity {
         }
         syncQuickButtons();
         syncTopButtons();
-        if (loading) return;
+        if (loading || playing) return;
         sortFolders();
         sortVideosInFolders();
         refreshPickUi();
@@ -2201,7 +2201,7 @@ public class MainActivity extends AppCompatActivity {
         layoutButton = pillIconFlat(R.drawable.ic_view_grid, v -> {
             // 放大态下排布被那一格占着，先退出放大，否则改了排布看不出任何变化
             if (zoomed >= 0) restoreFromZoom();
-            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏"};
+            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格"};
             new MaterialAlertDialogBuilder(this)
                     .setTitle("播放布局")
                     .setSingleChoiceItems(names, prefs.layoutMode(), (dialog, which) -> {
@@ -3866,6 +3866,27 @@ public class MainActivity extends AppCompatActivity {
             cell.root.setVisibility(View.GONE);
             grid.addView(cell.root, new FrameLayout.LayoutParams(1, 1));
         }
+        // 复合布局顺序为主屏、顶部、侧栏。固定顶部后，交换只涉及主屏和侧栏。
+        if (active >= 3) {
+            int top = 0;
+            double best = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < active; i++) {
+                MediaItem item = picked.get(i);
+                if (item.videoH <= 0 || item.videoW <= item.videoH) continue;
+                double score = Math.abs(Math.log((double) item.videoW / item.videoH * 9 / 16));
+                if (score < best) {
+                    best = score;
+                    top = i;
+                }
+            }
+            displayOrder[1] = top;
+            int pos = 0;
+            for (int i = 0; i < active; i++) {
+                if (i == top) continue;
+                if (pos == 1) pos++;
+                displayOrder[pos++] = i;
+            }
+        }
         appliedLayoutSig = "";
     }
 
@@ -3884,9 +3905,15 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         appliedLayoutSig = sig;
+        int[] order = mode == Prefs.LAYOUT_COMPOSITE ? displayOrder : null;
+        if (WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen())) {
+            order = displayOrder.clone();
+            order[0] = displayOrder[1];
+            order[1] = displayOrder[0];
+        }
         WallLayoutEngine.Plan plan = WallLayoutEngine.calculate(
                 width, height, cells.length, assignedCount, mode,
-                prefs.fillScreen(), zoomed, displayOrder);
+                prefs.fillScreen(), zoomed, order);
         appliedCols = plan.columns;
         appliedRows = plan.rows;
         for (int i = 0; i < cells.length; i++) {
@@ -3981,7 +4008,8 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        if (!prefs.preflightCheck()) {
+        final boolean check = prefs.preflightCheck();
+        if (!check && want.size() < 3) {
             enterPlayMode(want.size());
             return;
         }
@@ -3991,6 +4019,10 @@ public class MainActivity extends AppCompatActivity {
         // 4 路里混了 4K 很可能有格子起不来 —— 与其让它默默失败，不如先讲清楚。
         pool.execute(() -> {
             for (MediaItem it : want) {
+                if (!check) {
+                    if (it.videoW <= 0 || it.videoH <= 0) probeDimensions(it);
+                    continue;
+                }
                 probeMedia(it);
                 // 探测结果只记日志，不再往弹窗里堆 —— 弹窗只留结论性提醒。
                 // 要查细节看格子的信息标签，或设置里的诊断页。
@@ -4000,7 +4032,7 @@ public class MainActivity extends AppCompatActivity {
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (request != prepareRequest || playing || !want.equals(picked)) return;
-                if (isRisky(want)) {
+                if (check && isRisky(want)) {
                     confirmRiskyPlayback(want);
                 } else {
                     enterPlayMode(want.size());
@@ -4056,7 +4088,7 @@ public class MainActivity extends AppCompatActivity {
      * 读一格的显示分辨率（已按旋转角修正）以及平台会给它派哪个解码器。
      * 失败就把字段留成默认值，不影响起播。
      */
-    private void probeMedia(MediaItem it) {
+    private void probeDimensions(MediaItem it) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(this, it.uri());
@@ -4078,6 +4110,10 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+    }
+
+    private void probeMedia(MediaItem it) {
+        probeDimensions(it);
         // 编码格式 + 平台会选哪个解码器。
         // findDecoderForFormat() 走的是和 MediaPlayer 内部挑选同一套逻辑，
         // 所以这里拿到的名字有参考价值 —— 但注意：MediaPlayer 最终用哪个并不对外开放，
@@ -4339,7 +4375,7 @@ public class MainActivity extends AppCompatActivity {
         pickView.setVisibility(View.VISIBLE);
         if (ticker != null) ui.removeCallbacks(ticker);
         if (autoHide != null) ui.removeCallbacks(autoHide);
-        showFolders();
+        // 选片页只是隐藏，保留当前目录、展开节点和滚动位置。
     }
 
     private void assign(Cell c, MediaItem it, int index) {

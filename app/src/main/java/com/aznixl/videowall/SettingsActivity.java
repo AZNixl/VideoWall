@@ -201,8 +201,8 @@ public class SettingsActivity extends AppCompatActivity {
 
         section("排布与显示");
 
-        choice("排布模式", "复合布局：第一路为主屏，第二路在顶部，其余排列在右侧",
-                new String[]{"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏"},
+        choice("排布模式", "顶部优先放横屏视频；下方可选等分宫格或主屏加侧栏",
+                new String[]{"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格"},
                 prefs.layoutMode(),
                 prefs::setLayoutMode);
 
