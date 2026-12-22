@@ -42,6 +42,17 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
     int mode() { return mode; }
     float scaleFactor() { return scale; }
 
+    float panX() { return offsetX; }
+    float panY() { return offsetY; }
+
+    void restorePicture(int type, float zoom, float x, float y) {
+        mode = type == CROP || type == STRETCH ? type : FIT;
+        scale = Math.max(1f, Math.min(5f, zoom));
+        offsetX = clamp(x);
+        offsetY = clamp(y);
+        transform();
+    }
+
     void setMode(int value) {
         mode = value == CROP || value == STRETCH ? value : FIT;
         scale = 1f;

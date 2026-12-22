@@ -256,7 +256,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchItem("播放中保持屏幕常亮", null,
                 prefs.keepScreenOn(), prefs::setKeepScreenOn);
 
-        switchItem("记住上次选的视频", "下次打开时恢复上一次的视频选择",
+        switchItem("记住选片和上次视频墙", "保存选片、各路进度、画面与排列；关闭后清除上次视频墙记录",
                 prefs.rememberPick(), prefs::setRememberPick);
 
         section("语音识别");

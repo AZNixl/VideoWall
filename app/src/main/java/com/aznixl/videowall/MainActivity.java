@@ -197,6 +197,15 @@ public class MainActivity extends AppCompatActivity {
     // ---- 播放页
     private FrameLayout playView;
     private FrameLayout grid;
+    private WallDividers dividers;
+    private TextView resumeWall;
+    private long lastWallSave;
+    private final Runnable delayedWallSave = this::saveWall;
+
+    private void scheduleWallSave() {
+        ui.removeCallbacks(delayedWallSave);
+        if (playing && playbackForeground) ui.postDelayed(delayedWallSave, 900);
+    }
     private int[] displayOrder = new int[0];
     // 普通宫格与横排使用自然顺序，置顶和复合布局共享另一套顺序。
     private int[] flatOrder = new int[0];
@@ -332,6 +341,7 @@ public class MainActivity extends AppCompatActivity {
         String displayName = "";
         MediaItem current;
         boolean resumeAfterSwipe;
+        WallSession.Row restored;
         boolean shuffleLocked, randomStart, preservePause;
 
         void reset() {
@@ -541,11 +551,19 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && cells != null) cancelPlayerGestures();
+        if (!hasFocus && cells != null) {
+            cancelPlayerGestures();
+            if (dividers != null && dividers.dragging()) {
+                dividers.cancelDrag();
+                if (playing) applyLayoutMode(true, true);
+            }
+        }
     }
 
     @Override
     protected void onStop() {
+        ++prepareRequest;
+        saveWall();
         playbackForeground = false;
         ++windowRequest;
         windowProbePending = false;
@@ -569,6 +587,84 @@ public class MainActivity extends AppCompatActivity {
      *   · 位置 > 时长 − 3 秒 —— 视作已看完，删掉记录，下次从头
      * 显式 remove 而不是跳过，避免旧记录一直躺在偏好里让用户困惑。
      */
+    private void saveWall() {
+        ui.removeCallbacks(delayedWallSave);
+        if (!playing || !playbackForeground || assignedCount<1 || cells.length<assignedCount) return;
+        lastWallSave=android.os.SystemClock.elapsedRealtime();
+        if (!prefs.rememberPick()) { WallSession.clear(this); return; }
+        WallSession wall=new WallSession();
+        wall.layout=prefs.layoutMode();
+        wall.audio=prefs.audioMode();
+        wall.fill=prefs.fillScreen();
+        wall.focus=focused;
+        wall.shuffle=shuffleMode;
+        wall.random=shufflePosition;
+        wall.manual=manualTopOrder;
+        wall.flat=flatOrder;
+        wall.top=displayOrder;
+        for (int i=0;i<assignedCount;i++) {
+            Cell c=cells[i];
+            if (c.current==null) return;
+            if (c.restored!=null) {
+                c.restored.locked=c.shuffleLocked;
+                wall.rows.add(c.restored);
+                continue;
+            }
+            boolean running=mpIsPlaying(c) || (i!=zoomed && wasPlayingBeforeZoom[i]);
+            if (c.mp==null && !c.stale)
+                running=!c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay());
+            wall.rows.add(new WallSession.Row(c.current,mpPosition(c),running,c.shuffleLocked,c.vv));
+        }
+        wall.save(this);
+    }
+
+    private void updateResumeWall() {
+        if (resumeWall==null) return;
+        if (!prefs.rememberPick()) WallSession.clear(this);
+        WallSession wall=WallSession.load(this,EXPERIMENT_LIMIT);
+        resumeWall.setVisibility(wall==null || loading ? View.GONE : View.VISIBLE);
+        if (wall!=null) resumeWall.setText("▶  恢复上次视频墙 · "+wall.rows.size()+" 路");
+    }
+
+    private void restoreWall() {
+        if (playing || loading || !prefs.rememberPick()) return;
+        WallSession wall=WallSession.load(this,EXPERIMENT_LIMIT);
+        if (wall==null) return;
+        int request=++prepareRequest;
+        Map<Long,String> hidden=Prefs.parseFolders(prefs.excludedFolders());
+        Map<Long,MediaItem> available=new HashMap<>();
+        for (MediaItem item:allItems)
+            if (!hidden.containsKey(item.bucketId)) available.put(item.id,item);
+        pool.execute(() -> {
+            List<Integer> kept=new ArrayList<>();
+            List<MediaItem> sources=new ArrayList<>();
+            for (int i=0;i<wall.rows.size();i++) {
+                WallSession.Row row=wall.rows.get(i);
+                MediaItem item=available.get(row.id);
+                if (item==null || !row.matches(item)) continue;
+                try (ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(item.uri(),"r")) {
+                    if (fd==null) continue;
+                } catch (IOException | RuntimeException ignored) { continue; }
+                kept.add(i);
+                sources.add(item);
+            }
+            ui.post(() -> {
+                if (request!=prepareRequest || playing || !playbackForeground || isFinishing()
+                        || isDestroyed() || !prefs.rememberPick()) return;
+                if (kept.isEmpty()) { toast("上次视频均不可用，请检查文件或访问权限"); return; }
+                Runnable resume=() -> {
+                    if (request==prepareRequest && !playing && playbackForeground && !isFinishing()
+                            && !isDestroyed() && prefs.rememberPick()) openWall(sources,wall,kept);
+                };
+                if (kept.size()==wall.rows.size()) resume.run();
+                else new MaterialAlertDialogBuilder(this).setTitle("部分视频不可用")
+                        .setMessage("可读取 "+kept.size()+" / "+wall.rows.size()+" 路。恢复后将按剩余视频重新排布。")
+                        .setPositiveButton("恢复其余视频",(d,w) -> resume.run())
+                        .setNegativeButton("取消",null).show();
+            });
+        });
+    }
+
     private void savePositions() {
         if (prefs.startMode() != Prefs.START_RESUME) return;
         LinkedHashMap<Long, Long> map = Prefs.parseNumbers(prefs.resumePositions());
@@ -1420,6 +1516,25 @@ public class MainActivity extends AppCompatActivity {
         top.addView(WallUi.icon(this, R.drawable.ic_settings, TEXT_PRIMARY, "设置",
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
         col.addView(top);
+        resumeWall = new TextView(this);
+        resumeWall.setTextSize(16);
+        resumeWall.setTextColor(ACCENT);
+        resumeWall.setGravity(Gravity.CENTER);
+        resumeWall.setMinHeight(d(48));
+        resumeWall.setBackground(WallUi.ripple(this, CHIP, 12, ACCENT));
+        resumeWall.setVisibility(View.GONE);
+        resumeWall.setOnClickListener(v -> restoreWall());
+        resumeWall.setOnLongClickListener(v -> {
+            new MaterialAlertDialogBuilder(this).setTitle("清除上次视频墙？")
+                    .setMessage("不会删除视频、收藏或单片续播记录。")
+                    .setPositiveButton("清除", (dialog,which) -> {
+                        ++prepareRequest;
+                        WallSession.clear(this);
+                        updateResumeWall();
+                    }).setNegativeButton("取消", null).show();
+            return true;
+        });
+        col.addView(resumeWall,new LinearLayout.LayoutParams(-1,-2));
 
         breadcrumb = new TextView(this);
         breadcrumb.setTextColor(TEXT_PRIMARY);
@@ -1532,6 +1647,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshPickUi() {
+        updateResumeWall();
         renderSlots();
 
         // 树形 / 视频模式没有"当前文件夹"的概念，先归零
@@ -2194,6 +2310,15 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         f.addView(grid, new FrameLayout.LayoutParams(-1, -1));
+        dividers = new WallDividers(this, () -> {
+            if (!playing) return;
+            applyLayoutMode(true, true);
+            if (!dividers.dragging()) {
+                showControls();
+                saveWall();
+            }
+        });
+        f.addView(dividers, new FrameLayout.LayoutParams(-1, -1));
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -2878,6 +3003,7 @@ public class MainActivity extends AppCompatActivity {
                 applyCellChromeInsets();
                 syncSingleButtons();
                 updateCellChrome();
+                scheduleWallSave();
                 flashHud("随机刷新 " + changed + " / " + requested + " 路");
             });
         });
@@ -2946,6 +3072,7 @@ public class MainActivity extends AppCompatActivity {
         updateCellControls(fresh, lp.width);
         assign(fresh, next, index);
         if (batch) return;
+        scheduleWallSave();
         applyCellChromeInsets();
         syncSingleButtons();
         updateCellChrome();
@@ -4404,6 +4531,7 @@ public class MainActivity extends AppCompatActivity {
                 grid.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 applyLayoutMode(true);
                 showControls();
+                scheduleWallSave();
                 flashHud("已交换第 " + (source.slot + 1) + "、" + (target.slot + 1) + " 路");
                 return true;
             case android.view.DragEvent.ACTION_DRAG_ENDED:
@@ -4415,7 +4543,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 在每次进入播放时创建当前会话需要的窗口，不预建全部实验容量。 */
-    private void createPlaybackCells(int active) {
+    private void createPlaybackCells(int active, List<MediaItem> sources) {
         grid.removeAllViews();
         int count = Math.max(4, active);
         cells = new Cell[count];
@@ -4439,7 +4567,7 @@ public class MainActivity extends AppCompatActivity {
             int top = 0;
             double best = Double.POSITIVE_INFINITY;
             for (int i = 0; i < active; i++) {
-                MediaItem item = picked.get(i);
+                MediaItem item = sources.get(i);
                 if (item.videoH <= 0 || item.videoW <= item.videoH) continue;
                 double score = Math.abs(Math.log((double) item.videoW / item.videoH * 9 / 16));
                 if (score < best) {
@@ -4488,6 +4616,7 @@ public class MainActivity extends AppCompatActivity {
         WallLayoutEngine.Plan plan = WallLayoutEngine.calculate(
                 width, height, cells.length, assignedCount, mode,
                 prefs.fillScreen(), zoomed, order);
+        dividers.adjust(plan, width, height, assignedCount, mode, prefs.fillScreen(), zoomed);
         appliedCols = plan.columns;
         appliedRows = plan.rows;
         for (int i = 0; i < cells.length; i++) {
@@ -4629,10 +4758,17 @@ public class MainActivity extends AppCompatActivity {
 
     private void enterPlayMode(int n) {
         if (playing || n < 1 || n > picked.size() || n > EXPERIMENT_LIMIT) return;
+        openWall(new ArrayList<>(picked.subList(0,n)), null, null);
+    }
+
+    private void openWall(List<MediaItem> sources, WallSession saved, List<Integer> kept) {
+        int n=sources.size();
+        if (playing || n<1 || n>EXPERIMENT_LIMIT) return;
         ++prepareRequest;
         for (Cell c : cells) c.reset();
         recentWall.clear();
-        createPlaybackCells(n);
+        dividers.clearLayout();
+        createPlaybackCells(n,sources);
         zoomed = -1;                      // 新的一轮播放从正常排布开始
         // 单视频专属状态也清一遍，免得上一轮的 A-B 点/字幕串到这一轮
         abA = -1;
@@ -4644,13 +4780,33 @@ public class MainActivity extends AppCompatActivity {
         resetWindowBrightness();
 
         assignedCount = n;
-        for (int i = 0; i < n; i++) {
-            assign(cells[i], picked.get(i), i);
+        focused = 0;
+        if (saved!=null) {
+            prefs.setLayoutMode(saved.layout);
+            prefs.setAudioMode(saved.audio);
+            prefs.setFillScreen(saved.fill);
+            shuffleMode=saved.shuffle;
+            shufflePosition=saved.random;
+            focused=Math.max(0,kept.indexOf(saved.focus));
+            flatOrder=saved.remap(saved.flat,kept);
+            displayOrder=saved.remap(saved.top,kept);
+            manualTopOrder=saved.manual && n>=3;
+            if (n>=3 && kept.contains(saved.top[1]))
+                swapOrder(displayOrder, displayOrder[1], kept.indexOf(saved.top[1]));
         }
-
+        for (int i=0;i<n;i++) {
+            Cell c=cells[i];
+            if (saved!=null) {
+                c.restored=saved.rows.get(kept.get(i));
+                c.shuffleLocked=c.restored.locked;
+                c.preservePause=!c.restored.running;
+                c.resumeAfterSwipe=c.restored.running;
+            }
+            assign(c,sources.get(i),i);
+        }
+        lastWallSave=android.os.SystemClock.elapsedRealtime();
         degradeSuggested = false;
         playing = true;
-        focused = 0;
         pickView.setVisibility(View.GONE);
         playView.setVisibility(View.VISIBLE);
         applyImmersive(true);
@@ -4661,6 +4817,7 @@ public class MainActivity extends AppCompatActivity {
         updateCellChrome();
         showControls();
         startTicker();
+        scheduleWallSave();
         if (!hintShown) {
             hintShown = true;
             toast("双指缩放或平移，双指轻点复位；长按编号交换窗口");
@@ -5232,6 +5389,7 @@ public class MainActivity extends AppCompatActivity {
                             showWindowManager();
                             break;
                         case 4:
+                            scheduleWallSave();
                             owner.shuffleLocked = !owner.shuffleLocked;
                             showWindowManager();
                             break;
@@ -5471,6 +5629,7 @@ public class MainActivity extends AppCompatActivity {
         applyLayoutMode(true);
         applyAudio(false);
         showControls();
+        scheduleWallSave();
         flashHud((addition == null ? "已移除窗口" : "已添加视频")
                 + " · 当前 " + count + " 路");
     }
@@ -5512,6 +5671,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitPlayMode() {
+        saveWall();
+        dividers.clearLayout();
         ++windowRequest;
         windowProbePending = false;
         cancelZoomWork();
@@ -5551,6 +5712,7 @@ public class MainActivity extends AppCompatActivity {
         pickView.setVisibility(View.VISIBLE);
         if (ticker != null) ui.removeCallbacks(ticker);
         if (autoHide != null) ui.removeCallbacks(autoHide);
+        updateResumeWall();
         // 选片页只是隐藏，保留当前目录、展开节点和滚动位置。
     }
 
@@ -5591,7 +5753,14 @@ public class MainActivity extends AppCompatActivity {
 
             // 「继续播放」：把这一路拉回上次看到的位置。
             // 判据和写入端一致 —— 太靠近结尾就当作已看完，从头开始。
-            if (c.randomStart) {
+            if (c.restored!=null) {
+                int duration=mpDuration(c);
+                int pos=c.restored.position;
+                if (duration>0) pos=Math.min(pos,duration-1);
+                if (pos>0) mpSeekTo(c,pos);
+                c.sb.setProgress(pos);
+                c.restored=null;
+            } else if (c.randomStart) {
                 c.randomStart = false;
                 int offset = WallShuffle.startMs(mpDuration(c), wallRandom);
                 if (offset > 0) mpSeekTo(c, offset);
@@ -5612,6 +5781,7 @@ public class MainActivity extends AppCompatActivity {
             }
             c.resumeAfterSwipe = false;
             c.preservePause = false;
+            scheduleWallSave();
             updateCellChrome();
             Log.i(TAG, "cell " + c.slot + " 就绪: " + c.name + " dur=" + mpDuration(c));
             // 播放器到这一刻才算真的有了 —— 识别线程要等到这里才能起。
@@ -5628,6 +5798,8 @@ public class MainActivity extends AppCompatActivity {
             hideCellGestureTip(c);
         });
         c.vv.setVideoURI(it.uri());
+        if (c.restored!=null)
+            c.vv.restorePicture(c.restored.mode,c.restored.scale,c.restored.x,c.restored.y);
     }
 
     // ------------------------------------------------- 安全访问 MediaPlayer
@@ -5832,6 +6004,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onTick() {
+        if (android.os.SystemClock.elapsedRealtime()-lastWallSave >= 10000) saveWall();
         for (Cell c : cells) {
             if (c == null || c.mp == null || (zoomed >= 0 && c.slot != zoomed)) continue;
             if (!c.userSeeking) c.sb.setProgress(mpPosition(c));
@@ -5849,6 +6022,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showControls() {
+        dividers.setVisibility(View.VISIBLE);
         controlsVisible = true;
         topBar.animate().cancel();
         topBar.setVisibility(View.VISIBLE);
@@ -5865,11 +6039,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void hideControlsNow() {
+        if (dividers.dragging()) return;
         if (dragToken != null) return;
         for (Cell cell : cells) {
             if (cell != null && cell.userSeeking) return;
         }
         controlsVisible = false;
+        dividers.setVisibility(View.GONE);
         if (autoHide != null) ui.removeCallbacks(autoHide);
         topBar.animate().cancel();
         topBar.animate().alpha(0f).setDuration(180)
@@ -5978,6 +6154,7 @@ public class MainActivity extends AppCompatActivity {
      * 否则第二次下拉什么都不会发生。
      */
     private void reloadLibrary() {
+        ++prepareRequest;
         if (loading) {
             if (pickRefresh != null) pickRefresh.setRefreshing(false);
             return;
