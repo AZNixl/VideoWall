@@ -327,6 +327,7 @@ public class MainActivity extends AppCompatActivity {
         String displayName = "";
         MediaItem current;
         boolean resumeAfterSwipe;
+        boolean shuffleLocked, randomStart, preservePause;
 
         void reset() {
             if (gestures != null) gestures.cancel();
@@ -2258,6 +2259,7 @@ public class MainActivity extends AppCompatActivity {
                         dialog.dismiss();
                     })
                     .setNeutralButton("窗口管理", (dialog, which) -> showWindowManager())
+                    .setPositiveButton("随机刷新", (dialog, which) -> showShuffleOptions())
                     .show();
         });
         layoutButton.setOnLongClickListener(v -> {
@@ -2769,6 +2771,116 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private final java.util.LinkedHashSet<String> recentWall = new java.util.LinkedHashSet<>();
+    private final java.util.Random wallRandom = new java.util.Random();
+    private int shuffleMode;
+    private boolean shufflePosition;
+
+    private void rememberWall(MediaItem item) {
+        String key = item.sourceKey();
+        recentWall.remove(key);
+        recentWall.add(key);
+        while (recentWall.size() > 64) recentWall.remove(recentWall.iterator().next());
+    }
+
+    private WallShuffle.Candidate localCandidate(MediaItem item, boolean favorite) {
+        return new WallShuffle.Candidate(item.sourceKey(),
+                "local:" + item.bucketId + ":" + item.relDir, favorite);
+    }
+
+    private void showShuffleOptions() {
+        if (!canManageWindows()) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(d(20), d(4), d(16), 0);
+        android.widget.RadioGroup group = new android.widget.RadioGroup(this);
+        String[] labels = {"各自所在文件夹", "全部本地视频", "本地收藏夹"};
+        for (int i = 0; i < labels.length; i++) {
+            android.widget.RadioButton option = new android.widget.RadioButton(this);
+            option.setId(View.generateViewId());
+            option.setText(labels[i]);
+            option.setTextSize(17);
+            option.setMinHeight(d(48));
+            group.addView(option);
+        }
+        group.check(group.getChildAt(shuffleMode).getId());
+        box.addView(group);
+        android.widget.CheckBox position = new android.widget.CheckBox(this);
+        position.setText("随机起播位置（本次忽略续播）");
+        position.setTextSize(16);
+        position.setChecked(shufflePosition);
+        box.addView(position);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new MaterialAlertDialogBuilder(this).setTitle("刷新未锁定窗口")
+                .setView(scroll).setNegativeButton("取消", null)
+                .setPositiveButton("随机刷新", (dialog, which) -> {
+                    int selected = group.indexOfChild(group.findViewById(group.getCheckedRadioButtonId()));
+                    if (selected < 0) return;
+                    shuffleMode = selected;
+                    shufflePosition = position.isChecked();
+                    shuffleWall();
+                }).show();
+    }
+
+    private void shuffleWall() {
+        if (!canManageWindows() || windowProbePending) return;
+        finishZoomWork();
+        final Cell[] snapshot = java.util.Arrays.copyOf(cells, assignedCount);
+        final boolean[] skip = new boolean[assignedCount];
+        final List<WallShuffle.Candidate> current = new ArrayList<>();
+        int eligible = 0;
+        for (int i = 0; i < snapshot.length; i++) {
+            Cell c = snapshot[i];
+            if (c.current == null) return;
+            current.add(localCandidate(c.current, false));
+            skip[i] = c.shuffleLocked || c.userSeeking || (c.mp == null && !c.stale);
+            if (!skip[i]) eligible++;
+        }
+        if (eligible == 0) { flashHud("窗口均已锁定或正在加载"); return; }
+        final int requested = eligible;
+        final int request = ++windowRequest;
+        final int mode = shuffleMode;
+        final boolean randomPosition = shufflePosition;
+        final List<MediaItem> library = new ArrayList<>(allItems);
+        final Map<Long,String> hidden = Prefs.parseFolders(prefs.excludedFolders());
+        final java.util.Set<String> favorites = prefs.favoriteIds();
+        final java.util.Set<String> recent = new java.util.HashSet<>(recentWall);
+        windowProbePending = true;
+        pool.execute(() -> {
+            List<WallShuffle.Candidate> candidates = new ArrayList<>();
+            Map<String,MediaItem> items = new HashMap<>();
+            for (MediaItem it : library) {
+                if (hidden.containsKey(it.bucketId)) continue;
+                WallShuffle.Candidate candidate = localCandidate(it,
+                        favorites.contains(Long.toString(it.id)));
+                candidates.add(candidate);
+                items.put(candidate.key, it);
+            }
+            Map<Integer,String> plan = WallShuffle.plan(candidates, current, skip, mode, recent, wallRandom);
+            ui.post(() -> {
+                if (request != windowRequest) return;
+                windowProbePending = false;
+                if (!canManageWindows() || snapshot.length != assignedCount) return;
+                for (int i = 0; i < assignedCount; i++) if (cells[i] != snapshot[i]) return;
+                if (plan.isEmpty()) { flashHud("没有其他符合条件的视频"); return; }
+                savePositions();
+                int changed = 0;
+                for (Map.Entry<Integer,String> entry : plan.entrySet()) {
+                    int i = entry.getKey();
+                    Cell old = snapshot[i];
+                    if (old.shuffleLocked || old.userSeeking || cells[i] != old) continue;
+                    replacePlayingVideo(i, old, items.get(entry.getValue()), 0, true, randomPosition);
+                    if (cells[i] != old) changed++;
+                }
+                applyCellChromeInsets();
+                syncSingleButtons();
+                updateCellChrome();
+                flashHud("随机刷新 " + changed + " / " + requested + " 路");
+            });
+        });
+    }
+
     private void swipeVideo(int index, Cell old, int step) {
         if (!playing || index < 0 || index >= assignedCount || cells[index] != old || old.userSeeking) return;
         finishZoomWork();
@@ -2785,13 +2897,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void replacePlayingVideo(int index, Cell old, MediaItem next, int step) {
+        replacePlayingVideo(index, old, next, step, false, false);
+    }
+
+    private void replacePlayingVideo(int index, Cell old, MediaItem next, int step,
+                                     boolean batch, boolean randomPosition) {
         if (!playing || index < 0 || index >= assignedCount || cells[index] != old
                 || next == null || old.userSeeking || videoOccupied(next.id)
                 || Prefs.parseFolders(prefs.excludedFolders()).containsKey(next.bucketId)) return;
         if (grid.indexOfChild(old.root) < 0) return;
         ++windowRequest;
         windowProbePending = false;
-        savePositions();
+        if (!batch) savePositions();
         if (singleMode()) {
             stopAsr();
             abA = abB = -1;
@@ -2805,6 +2922,9 @@ public class MainActivity extends AppCompatActivity {
         // 新 Cell 让迟到的回调只能操作旧 VideoView，不影响新视频。
         Cell fresh = new Cell();
         fresh.resumeAfterSwipe = mpIsPlaying(old);
+        fresh.shuffleLocked = old.shuffleLocked;
+        fresh.randomStart = randomPosition;
+        fresh.preservePause = batch && old.mp != null && !fresh.resumeAfterSwipe;
         fresh.root = cellView(fresh, index);
         fresh.secondary = old.secondary;
         fresh.leftEdge = old.leftEdge;
@@ -2822,6 +2942,7 @@ public class MainActivity extends AppCompatActivity {
         grid.addView(fresh.root, position, lp);
         updateCellControls(fresh, lp.width);
         assign(fresh, next, index);
+        if (batch) return;
         applyCellChromeInsets();
         syncSingleButtons();
         updateCellChrome();
@@ -4371,6 +4492,7 @@ public class MainActivity extends AppCompatActivity {
         if (playing || n < 1 || n > picked.size() || n > EXPERIMENT_LIMIT) return;
         ++prepareRequest;
         for (Cell c : cells) c.reset();
+        recentWall.clear();
         createPlaybackCells(n);
         zoomed = -1;                      // 新的一轮播放从正常排布开始
         // 单视频专属状态也清一遍，免得上一轮的 A-B 点/字幕串到这一轮
@@ -4765,6 +4887,21 @@ public class MainActivity extends AppCompatActivity {
             hint.setTextColor(MUTED);
             hint.setPadding(d(12), d(6), d(12), d(10));
             box.addView(hint);
+            if (active) {
+                TextView shuffle = new TextView(MainActivity.this);
+                shuffle.setText("随机刷新未锁定窗口");
+                shuffle.setGravity(Gravity.CENTER);
+                shuffle.setTextColor(ACCENT);
+                shuffle.setTextSize(16);
+                shuffle.setMinHeight(d(48));
+                shuffle.setBackground(WallUi.ripple(MainActivity.this, CHIP, 12, ACCENT));
+                shuffle.setOnClickListener(v -> {
+                    commitClose();
+                    dialog.dismiss();
+                    showShuffleOptions();
+                });
+                box.addView(shuffle);
+            }
             undo = new TextView(MainActivity.this);
             undo.setTextSize(16);
             undo.setTextColor(ACCENT);
@@ -4827,7 +4964,7 @@ public class MainActivity extends AppCompatActivity {
                             + PlayerUi.time(c.mp == null ? c.current.durationMs : mpDuration(c))
                             + "\n" + status + (i == focused ? " · 当前" : "");
                     rows.add(new VideoPreviewAdapter.Entry(c.current,
-                            (i + 1) + "  " + c.name, info, i == focused));
+                            (i + 1) + (c.shuffleLocked ? "  🔒 " : "  ") + c.name, info, i == focused));
                 }
             } else {
                 for (MediaItem item : source) {
@@ -4918,6 +5055,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("更换视频源");
         actions.add("从收藏夹换源");
         actions.add(starred ? "取消收藏" : "收藏视频");
+        actions.add(owner.shuffleLocked ? "解除随机锁定" : "锁定窗口（不参与随机刷新）");
         if (assignedCount > 1) actions.add("关闭窗口（不删除文件）");
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · " + owner.name)
@@ -4936,6 +5074,10 @@ public class MainActivity extends AppCompatActivity {
                             showWindowManager();
                             break;
                         case 4:
+                            owner.shuffleLocked = !owner.shuffleLocked;
+                            showWindowManager();
+                            break;
+                        case 5:
                             removePlayingWindow(owner);
                             showWindowManager();
                             break;
@@ -5240,6 +5382,7 @@ public class MainActivity extends AppCompatActivity {
     private void assign(Cell c, MediaItem it, int index) {
         c.slot = index;
         c.current = it;
+        rememberWall(it);
         c.name = it.name;
         c.videoId = it.id;
         c.displayName = it.name;
@@ -5273,7 +5416,11 @@ public class MainActivity extends AppCompatActivity {
 
             // 「继续播放」：把这一路拉回上次看到的位置。
             // 判据和写入端一致 —— 太靠近结尾就当作已看完，从头开始。
-            if (prefs.startMode() == Prefs.START_RESUME) {
+            if (c.randomStart) {
+                c.randomStart = false;
+                int offset = WallShuffle.startMs(mpDuration(c), wallRandom);
+                if (offset > 0) mpSeekTo(c, offset);
+            } else if (prefs.startMode() == Prefs.START_RESUME) {
                 Long saved = Prefs.parseNumbers(prefs.resumePositions()).get(it.id);
                 int dur = mpDuration(c);
                 if (saved != null && saved > 2000 && (dur <= 0 || saved < dur - 3000)) {
@@ -5284,11 +5431,12 @@ public class MainActivity extends AppCompatActivity {
             }
 
             applyAudio();
-            if (c.resumeAfterSwipe || prefs.autoPlay()) {
+            if (!c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay())) {
                 if (zoomed < 0 || zoomed == c.slot) mpStart(c);
                 else wasPlayingBeforeZoom[c.slot] = true;
             }
             c.resumeAfterSwipe = false;
+            c.preservePause = false;
             updateCellChrome();
             Log.i(TAG, "cell " + c.slot + " 就绪: " + c.name + " dur=" + mpDuration(c));
             // 播放器到这一刻才算真的有了 —— 识别线程要等到这里才能起。

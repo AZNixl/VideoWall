@@ -46,6 +46,9 @@ final class MediaItem {
         return this;
     }
 
+    /** 稳定来源键，不使用临时播放地址；原本地收藏和进度键保持兼容。 */
+    String sourceKey() { return "local:" + id; }
+
     Uri uri() {
         return ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id);
     }
