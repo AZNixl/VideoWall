@@ -47,7 +47,6 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
@@ -261,6 +260,7 @@ public class MainActivity extends AppCompatActivity {
     private float gStartValue;
     private float gStartXb;
     private boolean playing;
+    private boolean playbackForeground;
     private int focused;
     private boolean controlsVisible = true;
     /** 本次播放实际用到的格子数，「弹性铺满」按它决定排布。 */
@@ -292,8 +292,8 @@ public class MainActivity extends AppCompatActivity {
         FrameLayout root;
         // 显示槽位可变，播放器身份与 Cell 对象绑定。
         int slot = -1;
-        VideoView vv;
-        /** 铺在 VideoView 之上的透明接点击层（见 cellView 里的说明）。 */
+        WallVideoView vv;
+        /** 铺在视频纹理之上的透明手势层。 */
         View tapCatcher;
         PlayerGestureController gestures;
         TextView gestureTip;
@@ -336,22 +336,7 @@ public class MainActivity extends AppCompatActivity {
 
         void reset() {
             if (gestures != null) gestures.cancel();
-            // 顺序很关键：先 pause()，再 stopPlayback()。
-            //
-            // VideoView.pause() 会**无条件**把内部的 mTargetState 置成 STATE_PAUSED；
-            // 而 stopPlayback() 的内部实现是 mMediaPlayer.stop() + release()，
-            // 一旦此刻 MediaPlayer 还在 Preparing（大文件 / 4K 准备慢时很常见），
-            // stop() 会抛 IllegalStateException —— **release() 和
-            // `mTargetState = STATE_ERROR` 这两句都不会执行**。
-            //
-            // 后果有两层：
-            //  ① 播放器泄漏（mMediaPlayer 仍非空、仍在解码）；
-            //  ② mTargetState 还停在 STATE_PLAYING，于是 prepare 完成时
-            //     VideoView 的 onPrepared 会自己调 start() 把视频播起来 ——
-            //     而此时画面不可见、c.mp 也已被置空，谁都停不掉它，
-            //     表现就是"退出播放后视频在后台自动播放"。
-            //
-            // 先 pause() 把 target 钉死在 PAUSED，从根上堵掉这条自启路径。
+            // 先使旧回调失效，再停止并释放本格的播放器。
             stale = true;
             pendingSpeedOwner = null;
             boostOwner = null;
@@ -440,6 +425,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        playbackForeground = true;
         // 用户可能刚在设置里改了明暗。manifest 里为了不打断播放而声明了 uiMode，
         // 系统不会自动重建 Activity —— 这里自己比对、自己重建一次。
         //
@@ -560,6 +546,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onStop() {
+        playbackForeground = false;
         ++windowRequest;
         windowProbePending = false;
         cancelZoomWork();
@@ -602,6 +589,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        playbackForeground = false;
         cancelZoomWork();
         cancelPlayerGestures();
         if (ticker != null) ui.removeCallbacks(ticker);
@@ -2193,9 +2181,12 @@ public class MainActivity extends AppCompatActivity {
 
     private FrameLayout buildPlayView() {
         FrameLayout f = new FrameLayout(this);
+        f.setMotionEventSplittingEnabled(false);
         f.setBackgroundColor(Color.BLACK);
 
         grid = new FrameLayout(this);
+        // 双指跨越窗口边界时，整组触摸交给第一根手指所在的窗口。
+        grid.setMotionEventSplittingEnabled(false);
         grid.setOnDragListener(this::handleWindowDrag);
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (playing && (r-l != or-ol || b-t != ob-ot)) {
@@ -2349,21 +2340,24 @@ public class MainActivity extends AppCompatActivity {
         // 视频墙无缝拼接。高亮通过前景画，不改变 VideoView 的尺寸。
         cell.setBackgroundColor(Color.BLACK);
 
-        c.vv = new VideoView(this);
+        cell.setClipChildren(true);
+        cell.setClipToPadding(true);
+        c.vv = new WallVideoView(this);
+        c.vv.setGeometryChanged(() -> {
+            if (playing && singleMode() && gestureCell() == c.slot
+                    && c.slot >= 0 && c.slot < cells.length && cells[c.slot] == c) {
+                c.vv.post(() -> {
+                    if (playing && singleMode() && gestureCell() == c.slot
+                            && c.slot >= 0 && c.slot < cells.length && cells[c.slot] == c)
+                        layoutSubtitle();
+                });
+            }
+        });
         c.vv.setLayoutParams(new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         cell.addView(c.vv);
 
-        // 全格透明的「接点击」层，铺在 VideoView 之上、逐格控件之下。
-        //
-        // 为什么非要有它：真机实测（adb input tap + 日志）——
-        //   点格子的黑边 → tap#cell 触发；
-        //   点视频画面   → **两个监听器都不触发**。
-        // 注意后半句：连 cell 的兜底都没走到，说明画面那块区域上的触摸
-        // 在视图层级里压根没落到可用目标上 —— 不是"被 VideoView 吞了但没响应"。
-        //
-        // VideoView 是 SurfaceView，它的 Surface 由系统合成器单独摆放、并在窗口上开洞。
-        // 与其去猜它在触摸分派上的脾气（不同 ROM 还不一样），
-        // 不如在它上面盖一层**没有 Surface 的普通 View** 来收点击 —— 行为完全可预期。
+        // 固定尺寸的透明手势层不参与纹理缩放，保证手势坐标和控制条位置稳定。
+        cell.setMotionEventSplittingEnabled(false);
         c.tapCatcher = new View(this);
         c.tapCatcher.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
         c.tapCatcher.setBackgroundColor(Color.TRANSPARENT);
@@ -2522,7 +2516,7 @@ public class MainActivity extends AppCompatActivity {
         cell.addView(c.gestureTip,
                 new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
-        // 仅调整控件排布，不重新挂载 VideoView，避免打断解码。
+        // 仅调整控件排布，不重新挂载纹理视图，避免打断解码。
         cell.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
             int width = r - l;
             if (width <= 0) return;
@@ -2536,17 +2530,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // 点选："选中这一格"必须挂在 VideoView 上，因为 VideoView 铺满整格。
-        //
-        // 踩过的坑：之前写的是 c.vv.setOnClickListener(null) + 把监听器挂到 cell 上，
-        // 结果整格点不动。原因是 AOSP 的 View.setOnClickListener 实现是
-        //     if (!isClickable()) setClickable(true);
-        //     getListenerInfo().mOnClickListener = l;
-        // —— 传 null 只清监听器，clickable 反被置成 true，
-        // 于是 VideoView 的 onTouchEvent 返回 true 把触摸全吞了，cell 永远收不到。
-        // 显式 setClickable(false) 也不如直接把监听器挂在这里来得稳。
-        // 日志里区分"点到了画面还是黑边" —— 之前出现过"只有点黑边有反应"的现象，
-        // 这两个入口打不同标记，出问题时 `adb logcat -s VideoWall` 一看就知道是哪条通路没走到。
+        // 手势层之外的空白区域仍保留点选入口。
         c.vv.setOnClickListener(v -> {
             Log.d(TAG, "tap#video cell=" + c.slot);
             onCellTap(c.slot);
@@ -2569,20 +2553,7 @@ public class MainActivity extends AppCompatActivity {
             c.boostOwner = null;
             c.pendingSpeedOwner = null;
             if (c.gestures != null) c.gestures.cancel();
-            final Cell dead = c;
-            ui.post(() -> {
-                // 和 reset() 同理：先 pause() 把 VideoView 的 target 钉在 PAUSED，
-                // 再 stopPlayback() 释放解码会话 —— 否则 Error 态下 stop() 会抛，
-                // release 与 target 复位都执行不到，留下一个可能自启的播放器。
-                try {
-                    dead.vv.pause();
-                } catch (Throwable ignored) {
-                }
-                try {
-                    dead.vv.stopPlayback();
-                } catch (Throwable ignored) {
-                }
-            });
+            // WallVideoView 在分发错误前已经释放失败实例，无需再次停止。
             MediaItem src = c.current;
             String res = src == null || src.videoW <= 0
                     ? "" : ("\n" + src.videoW + "×" + src.videoH);
@@ -2714,6 +2685,23 @@ public class MainActivity extends AppCompatActivity {
 
             @Override public void clearPreview() {
                 hideCellGestureTip(c);
+            }
+
+            @Override public boolean canTransform() {
+                return valid() && dragToken == null && c.mp != null && !c.stale;
+            }
+
+            @Override public void transform(float ratio, float oldX, float oldY, float x, float y) {
+                if (!canTransform()) return;
+                c.vv.gesture(ratio, oldX, oldY, x, y);
+                showCellGestureTip(c, String.format(java.util.Locale.ROOT,
+                        "%.2f×", c.vv.scaleFactor()));
+            }
+
+            @Override public void resetTransform() {
+                if (!canTransform()) return;
+                c.vv.setMode(WallVideoView.FIT);
+                flashHud("第 " + (c.slot + 1) + " 路 · 已恢复默认画面");
             }
 
             @Override public boolean boost() {
@@ -2934,7 +2922,7 @@ public class MainActivity extends AppCompatActivity {
             subTexts.clear();
             subLabel.setVisibility(View.GONE);
         }
-        // 新 Cell 让迟到的回调只能操作旧 VideoView，不影响新视频。
+        // 新 Cell 隔离旧纹理播放器的迟到回调。
         Cell fresh = new Cell();
         fresh.resumeAfterSwipe = mpIsPlaying(old);
         fresh.shuffleLocked = old.shuffleLocked;
@@ -3727,8 +3715,7 @@ public class MainActivity extends AppCompatActivity {
      * 上下各留 1100 多像素的黑边。字幕如果按"屏幕底边往上 96dp"放，
      * 会落到画面下方 750px 的黑边里，离画面老远。
      *
-     * `VideoView.onMeasure` 在 EXACTLY 约束下会把自己缩到视频宽高比 ——
-     * 所以**它量出来的高度就是画面实际显示区域**，直接拿它算即可。
+     * 纹理视图始终铺满窗口，字幕按矩阵变换后可见画面底边定位。
      */
     private void layoutSubtitle() {
         if (subLabel == null || playView == null) return;
@@ -3741,7 +3728,7 @@ public class MainActivity extends AppCompatActivity {
         c.vv.getLocationInWindow(vvLoc);
         int[] pvLoc = new int[2];
         playView.getLocationInWindow(pvLoc);
-        int vvBottom = vvLoc[1] - pvLoc[1] + c.vv.getHeight();
+        int vvBottom = vvLoc[1] - pvLoc[1] + c.vv.pictureBottom();
 
         // 贴画面底边往上一点点
         int clearance = playView.getHeight() - vvBottom + d(16);
@@ -4676,7 +4663,7 @@ public class MainActivity extends AppCompatActivity {
         startTicker();
         if (!hintShown) {
             hintShown = true;
-            toast("长按窗口编号拖动交换；长按画面 2 倍速，双击放大或还原");
+            toast("双指缩放或平移，双指轻点复位；长按编号交换窗口");
         }
         Log.i(TAG, "开始播放 " + n + " 路，排布="
                 + prefs.layoutMode());
@@ -5199,6 +5186,24 @@ public class MainActivity extends AppCompatActivity {
                 replace == null ? "收藏夹 · 添加视频" : "收藏夹 · 更换视频源").show();
     }
 
+    private void showPictureMode(Cell owner) {
+        if (!liveOwner(owner)) return;
+        String[] names = {"适应窗口 · 保持原比例", "裁剪铺满 · 保持原比例",
+                "拉伸铺满 · 允许变形", "恢复默认画面"};
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("第 " + (owner.slot + 1) + " 路 · 画面比例")
+                .setSingleChoiceItems(names, owner.vv.mode(), (dialog, which) -> {
+                    dialog.dismiss();
+                    if (!liveOwner(owner)) return;
+                    owner.vv.setMode(which == 3 ? WallVideoView.FIT : which);
+                    if (singleMode()) layoutSubtitle();
+                    showControls();
+                    flashHud(names[which]);
+                })
+                .setNegativeButton("返回", (d, w) -> showWindowActions(owner))
+                .show();
+    }
+
     private void showWindowActions(Cell owner) {
         if (!liveOwner(owner)) return;
         boolean starred = prefs.favoriteIds().contains(Long.toString(owner.videoId));
@@ -5208,6 +5213,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("从收藏夹换源");
         actions.add(starred ? "取消收藏" : "收藏视频");
         actions.add(owner.shuffleLocked ? "解除随机锁定" : "锁定窗口（不参与随机刷新）");
+        actions.add("画面比例与缩放");
         if (assignedCount > 1) actions.add("关闭窗口（不删除文件）");
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · " + owner.name)
@@ -5230,6 +5236,9 @@ public class MainActivity extends AppCompatActivity {
                             showWindowManager();
                             break;
                         case 5:
+                            showPictureMode(owner);
+                            break;
+                        case 6:
                             removePlayingWindow(owner);
                             showWindowManager();
                             break;
@@ -5597,7 +5606,7 @@ public class MainActivity extends AppCompatActivity {
             }
 
             applyAudio();
-            if (!c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay())) {
+            if (playing && playbackForeground && !c.preservePause && (c.resumeAfterSwipe || prefs.autoPlay())) {
                 if (zoomed < 0 || zoomed == c.slot) mpStart(c);
                 else wasPlayingBeforeZoom[c.slot] = true;
             }
@@ -5671,7 +5680,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void mpStart(Cell c) {
-        if (c == null || c.mp == null) return;
+        if (!playing || !playbackForeground || c == null || c.mp == null || c.stale) return;
         try {
             c.mp.start();
             if (c.pendingSpeedOwner == c.mp) restorePendingSpeed(c);

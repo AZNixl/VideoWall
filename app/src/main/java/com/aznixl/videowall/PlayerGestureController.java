@@ -26,6 +26,9 @@ final class PlayerGestureController implements View.OnTouchListener {
         void preview(int target, int duration, int delta);
         void seek(int target);
         void clearPreview();
+        boolean canTransform();
+        void transform(float ratio, float oldX, float oldY, float x, float y);
+        void resetTransform();
         boolean boost();
         void restoreSpeed();
     }
@@ -36,6 +39,10 @@ final class PlayerGestureController implements View.OnTouchListener {
     private static final int VERTICAL = 3;
     private static final int BOOST = 4;
     private static final int CONSUMED = 5;
+    private static final int TRANSFORM = 6;
+    private float centerX, centerY, span;
+    private float firstX, firstY, secondX, secondY;
+    private boolean transformed, resetCandidate;
 
     private final Host host;
     private final Handler ui;
@@ -107,7 +114,8 @@ final class PlayerGestureController implements View.OnTouchListener {
         int previous = state;
         state = IDLE;
         if (previous == BOOST) host.restoreSpeed();
-        if (previous == HORIZONTAL) host.clearPreview();
+        if (previous == HORIZONTAL || previous == TRANSFORM) host.clearPreview();
+        resetCandidate = false;
         if (previous == VERTICAL && !changeVideo) host.edgeEnd();
         secondTap = false;
     }
@@ -167,12 +175,79 @@ final class PlayerGestureController implements View.OnTouchListener {
         if (!solo) host.tap();
     }
 
+    private float distance(MotionEvent event) {
+        return (float) Math.hypot(event.getX(1) - event.getX(0),
+                event.getY(1) - event.getY(0));
+    }
+
+    private void beginTransform(MotionEvent event) {
+        boolean cleanTap = state == WAIT && !moved
+                && event.getEventTime() - event.getDownTime() <= 180;
+        cancel();
+        if (!host.canTransform()) return;
+        firstX = event.getX(0);
+        firstY = event.getY(0);
+        secondX = event.getX(1);
+        secondY = event.getY(1);
+        centerX = (firstX + secondX) / 2f;
+        centerY = (firstY + secondY) / 2f;
+        span = Math.max(dp(8), distance(event));
+        transformed = false;
+        resetCandidate = cleanTap;
+        state = TRANSFORM;
+    }
+
+    private void updateTransform(MotionEvent event) {
+        float x = (event.getX(0) + event.getX(1)) / 2f;
+        float y = (event.getY(0) + event.getY(1)) / 2f;
+        float nextSpan = Math.max(dp(8), distance(event));
+        if (!transformed) {
+            double travel0 = Math.hypot(event.getX(0) - firstX, event.getY(0) - firstY);
+            double travel1 = Math.hypot(event.getX(1) - secondX, event.getY(1) - secondY);
+            if (Math.max(travel0, travel1) < dp(7)) return;
+            transformed = true;
+            resetCandidate = false;
+        }
+        host.transform(nextSpan / span, centerX, centerY, x, y);
+        centerX = x;
+        centerY = y;
+        span = nextSpan;
+    }
+
     @Override
     public boolean onTouch(View view, MotionEvent event) {
         int action = event.getActionMasked();
         if (!host.valid() || action == MotionEvent.ACTION_CANCEL
-                || event.getPointerCount() != 1
-                || action == MotionEvent.ACTION_POINTER_DOWN) {
+                || event.getPointerCount() > 2) {
+            cancel();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (event.getPointerCount() == 2 && state != IDLE
+                    && state != CONSUMED && state != TRANSFORM)
+                beginTransform(event);
+            else cancel();
+            return true;
+        }
+        if (state == TRANSFORM) {
+            if (!host.canTransform() || event.getPointerCount() != 2
+                    || width != view.getWidth() || height != view.getHeight()
+                    || solo != host.solo() || secondary != host.secondary()) {
+                cancel();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP)
+                updateTransform(event);
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                boolean reset = resetCandidate && !transformed
+                        && event.getEventTime() - event.getDownTime() <= 260;
+                endTouch();
+                state = CONSUMED;
+                if (reset) host.resetTransform();
+            }
+            return true;
+        }
+        if (event.getPointerCount() != 1) {
             cancel();
             return true;
         }
