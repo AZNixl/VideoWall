@@ -243,7 +243,7 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- 语音识别（实时字幕）。只在单视频时用。
     private AsrWorker asrWorker;
-    /** 识别出来的字幕，按时间累积。所有写操作都在 UI 线程（见 asrListener）。 */
+    /** 识别出来的字幕，按时间累积。所有写操作都在 UI 线程（见 newAsrListener）。 */
     private final List<AsrWorker.Cue> asrCues = new ArrayList<>();
     /** 正在用识别结果的那一格是哪个视频；换了视频就重起。 */
     private long asrForVideoId = -1;
@@ -253,10 +253,8 @@ public class MainActivity extends AppCompatActivity {
 
     /** 手势提示浮层（调亮度/音量时中间弹一下）。 */
     private TextView gestureHud;
-    private float gStartY;
     private float gStartValue;
     private float gStartXb;
-    private boolean gMoved;
     private boolean playing;
     private int focused;
     private boolean controlsVisible = true;
@@ -320,6 +318,8 @@ public class MainActivity extends AppCompatActivity {
         /** 媒体库里的 id 与原始文件名 —— 字幕要靠它们找"同名 .srt"。 */
         long videoId = -1;
         String displayName = "";
+        MediaItem current;
+        boolean resumeAfterSwipe;
 
         void reset() {
             // 顺序很关键：先 pause()，再 stopPlayback()。
@@ -547,7 +547,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < cells.length && i < picked.size(); i++) {
             Cell c = cells[i];
             if (c == null || c.mp == null) continue;
-            long id = picked.get(i).id;
+            long id = c.videoId;
             int pos = mpPosition(c);
             int dur = mpDuration(c);
             if (pos < 2000 || (dur > 0 && pos > dur - 3000)) {
@@ -2306,7 +2306,7 @@ public class MainActivity extends AppCompatActivity {
 
         // 手势分两套：
         //   多路 —— 点一下就是"选中这一格"，立刻生效，不等双击判定
-        //   单路 —— 单击暂停 / 双击快进 / 左右半屏上下滑调亮度·音量
+        //   单路 —— 单击暂停 / 双击快进 / 中间换片，两侧调亮度·音量
         //
         // 单路必须走 onSingleTapConfirmed（等 ~300ms 看是不是双击），
         // 多路等这 300ms 就纯属拖慢手感，所以用 onSingleTapUp 分开处理。
@@ -2327,7 +2327,7 @@ public class MainActivity extends AppCompatActivity {
 
                     @Override
                     public boolean onSingleTapConfirmed(MotionEvent e) {
-                        if (!singleMode()) return true;
+                        if (!singleMode() || index >= cells.length || cells[index] != c) return true;
                         Log.d(TAG, "tap#pause cell=" + index);
                         toggleCell(index);
                         showControls();
@@ -2344,38 +2344,67 @@ public class MainActivity extends AppCompatActivity {
                     }
                 });
 
-        c.tapCatcher.setOnTouchListener((v, ev) -> {
-            gd.onTouchEvent(ev);
-            if (!singleMode()) return true;         // 多路：手势逻辑全不参与
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    gStartXb = ev.getX();
-                    gStartY = ev.getY();
-                    gMoved = false;
-                    if (audioManager == null) {
-                        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        c.tapCatcher.setOnTouchListener(new View.OnTouchListener() {
+            float x, y;
+            boolean active, changeVideo, cancelledTap, solo;
+
+            private void cancelTap(MotionEvent ev) {
+                if (cancelledTap) return;
+                cancelledTap = true;
+                MotionEvent cancel = MotionEvent.obtain(ev);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                gd.onTouchEvent(cancel);
+                cancel.recycle();
+            }
+
+            @Override public boolean onTouch(View v, MotionEvent ev) {
+                int action = ev.getActionMasked();
+                if (!playing || index >= assignedCount || cells[index] != c) return true;
+                if (action == MotionEvent.ACTION_DOWN) {
+                    active = true;
+                    cancelledTap = false;
+                    solo = singleMode();
+                    x = ev.getX();
+                    y = ev.getY();
+                    changeVideo = !solo || (x >= v.getWidth() * .2f && x <= v.getWidth() * .8f);
+                    if (!changeVideo) {
+                        gStartXb = x;
+                        if (audioManager == null)
+                            audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+                        gStartValue = x < v.getWidth() / 2f ? currentBrightness()
+                                : audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
                     }
-                    gStartValue = (ev.getX() < v.getWidth() / 2f)
-                            ? currentBrightness()
-                            : audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    float dy = gStartY - ev.getY();
-                    if (!gMoved && Math.abs(dy) > d(14)) gMoved = true;
-                    if (gMoved) onGestureMove(v, dy, v.getWidth());
-                    break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    if (gMoved) {
-                        gMoved = false;
+                    gd.onTouchEvent(ev);
+                    return true;
+                }
+                if (!active) return true;
+                if (action == MotionEvent.ACTION_CANCEL || ev.getPointerCount() != 1
+                        || solo != singleMode() || c.userSeeking) {
+                    cancelTap(ev);
+                    active = false;
+                    return true;
+                }
+                float dy = y - ev.getY();
+                float dx = x - ev.getX();
+                boolean vertical = Math.abs(dy) > 1.4f * Math.abs(dx);
+                if (Math.max(Math.abs(dx), Math.abs(dy)) > d(12)) cancelTap(ev);
+                if (!cancelledTap) gd.onTouchEvent(ev);
+                if (action == MotionEvent.ACTION_MOVE && !changeVideo
+                        && vertical && Math.abs(dy) > d(14)) {
+                    onGestureMove(v, dy, v.getWidth());
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    active = false;
+                    float threshold = Math.max(d(24), Math.min(d(64), v.getHeight() * .18f));
+                    if (changeVideo && vertical && Math.abs(dy) >= threshold) {
+                        swipeVideo(index, c, dy > 0 ? 1 : -1);
+                    } else if (!changeVideo && cancelledTap) {
                         ui.removeCallbacks(hideHudTask);
                         ui.postDelayed(hideHudTask, 500);
                     }
-                    break;
-                default:
-                    break;
+                }
+                return true;
             }
-            return true;
         });
         cell.addView(c.tapCatcher);
 
@@ -2566,7 +2595,7 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Throwable ignored) {
                 }
             });
-            MediaItem src = fixIdx < picked.size() ? picked.get(fixIdx) : null;
+            MediaItem src = c.current;
             String res = src == null || src.videoW <= 0
                     ? "" : ("\n" + src.videoW + "×" + src.videoH);
             String why = is4k(src)
@@ -2586,6 +2615,77 @@ public class MainActivity extends AppCompatActivity {
     }
 
     // ---------------------------------------------------------- 单路控制
+
+    /** 仅在当前视频的真实文件夹内循环，暂停、放大隐藏及准备中的窗口也占用视频。 */
+    private MediaItem adjacentVideo(Cell source, int step) {
+        MediaItem now = source.current;
+        if (now == null || Prefs.parseFolders(prefs.excludedFolders()).containsKey(now.bucketId))
+            return null;
+        for (MediaFolder folder : folders) {
+            if (folder.id != now.bucketId) continue;
+            List<MediaItem> list = folder.items;
+            int size = list.size();
+            int start = 0;
+            while (start < size && list.get(start).id != now.id) start++;
+            if (start == size) return null;
+            java.util.HashSet<Long> busy = new java.util.HashSet<>();
+            for (int i = 0; i < assignedCount; i++) busy.add(cells[i].videoId);
+            for (int k = 1; k < size; k++) {
+                MediaItem item = list.get((start + size + step * k) % size);
+                if (!busy.contains(item.id) && java.util.Objects.equals(now.relDir, item.relDir))
+                    return item;
+            }
+        }
+        return null;
+    }
+
+    private void swipeVideo(int index, Cell old, int step) {
+        if (!playing || index >= assignedCount || cells[index] != old || old.userSeeking) return;
+        if (old.mp == null && !old.stale) {
+            flashHud("视频加载中，请稍后再滑");
+            return;
+        }
+        MediaItem next = adjacentVideo(old, step);
+        if (next == null) {
+            flashHud("同文件夹没有其他可切换的视频");
+            return;
+        }
+        savePositions();
+        if (singleMode()) {
+            stopAsr();
+            abA = abB = -1;
+            subOn = false;
+            subRaw = null;
+            subSourceName = "";
+            subCues.clear();
+            subTexts.clear();
+            subLabel.setVisibility(View.GONE);
+        }
+        // 新 Cell 让迟到的回调只能操作旧 VideoView，不影响新视频。
+        Cell fresh = new Cell();
+        fresh.resumeAfterSwipe = mpIsPlaying(old);
+        fresh.root = cellView(fresh, index);
+        fresh.secondary = old.secondary;
+        fresh.leftEdge = old.leftEdge;
+        fresh.rightEdge = old.rightEdge;
+        fresh.bottomEdge = old.bottomEdge;
+        int position = grid.indexOfChild(old.root);
+        if (position < 0) return;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                (FrameLayout.LayoutParams) old.root.getLayoutParams());
+        selectedAudioTrack[index] = -1;
+        cells[index] = fresh;
+        old.reset();
+        try { old.vv.suspend(); } catch (RuntimeException ignored) {}
+        grid.removeViewAt(position);
+        grid.addView(fresh.root, position, lp);
+        updateCellControls(fresh, lp.width);
+        assign(fresh, next, index);
+        applyCellChromeInsets();
+        syncSingleButtons();
+        updateCellChrome();
+        flashHud((step > 0 ? "下一条 · " : "上一条 · ") + next.name);
+    }
 
     /**
      * 点格子的语义：**只做"选中"，绝不改变播放状态。**
@@ -2704,7 +2804,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
-     * 手势：左半屏上下滑调亮度、右半屏上下滑调音量。
+     * 手势：左侧 20% 调亮度、右侧 20% 调音量。
      *
      * 用"滑动起点的那一侧"决定调什么，而不是跟随手指当前所在侧 ——
      * 手指滑到另一边时不应该中途换功能。
@@ -3561,13 +3661,14 @@ public class MainActivity extends AppCompatActivity {
                 prefs.asrLanguage(),
                 prefs.asrTranslateMode() == Prefs.TR_WHISPER_EN,
                 buildTranslator(),
-                prefs.asrThreads(), asrListener);
+                prefs.asrThreads(), newAsrListener(++asrGeneration));
         asrWorker.start(from);
         Log.i(TAG, "ASR 启动: " + model.name + " @ " + from + "ms");
         applySubtitleSize();
     }
 
     private void stopAsr() {
+        ++asrGeneration;
         if (asrWorker != null) {
             asrWorker.stop();
             asrWorker = null;
@@ -3639,32 +3740,39 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 识别线程的回调。一律转回 UI 线程再动状态。 */
-    private final AsrWorker.Listener asrListener = new AsrWorker.Listener() {
-        @Override
-        public void onCues(List<AsrWorker.Cue> cues) {
-            ui.post(() -> {
-                asrCues.addAll(cues);
-                updateSubtitle();
-            });
-        }
+    private long asrGeneration;
 
-        @Override
-        public void onStatus(String status) {
-            ui.post(() -> {
-                asrStatus = status;
-                showAsrStatusOnLabel();
-            });
-        }
+    private AsrWorker.Listener newAsrListener(long generation) {
+        return new AsrWorker.Listener() {
+            @Override
+            public void onCues(List<AsrWorker.Cue> cues) {
+                ui.post(() -> {
+                    if (generation != asrGeneration || asrWorker == null) return;
+                    asrCues.addAll(cues);
+                    updateSubtitle();
+                });
+            }
 
-        @Override
-        public void onError(String message) {
-            ui.post(() -> {
-                asrStatus = "识别出错：" + message;
-                toast(asrStatus);
-                showAsrStatusOnLabel();
-            });
-        }
-    };
+            @Override
+            public void onStatus(String status) {
+                ui.post(() -> {
+                    if (generation != asrGeneration || asrWorker == null) return;
+                    asrStatus = status;
+                    showAsrStatusOnLabel();
+                });
+            }
+
+            @Override
+            public void onError(String message) {
+                ui.post(() -> {
+                    if (generation != asrGeneration || asrWorker == null) return;
+                    asrStatus = "识别出错：" + message;
+                    toast(asrStatus);
+                    showAsrStatusOnLabel();
+                });
+            }
+        };
+    }
 
     /**
      * 把识别进度挂到格子已有的信息行上，不新加控件。
@@ -3698,6 +3806,12 @@ public class MainActivity extends AppCompatActivity {
      * 整片几百句要跑很久 —— 当成"一次性任务，跑完存下来下次直接用"更诚实。
      * 反过来，正因为有了这个，实时翻译不开也不影响正常看片。
      */
+    private boolean isSubtitleOwner(int index, Cell owner) {
+        return playing && singleMode() && gestureCell() == index
+                && index >= 0 && index < assignedCount && index < cells.length
+                && cells[index] == owner && !owner.stale;
+    }
+
     private void generateTranslatedSubtitle() {
         if (subTrRunning) {
             subTrCancel = true;
@@ -3705,6 +3819,10 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
+        final int ownerIndex = gestureCell();
+        if (!playing || ownerIndex < 0 || ownerIndex >= assignedCount) return;
+        final Cell owner = cells[ownerIndex];
+        final String ownerName = owner.name;
         final List<long[]> times = new ArrayList<>();
         final List<String> texts = new ArrayList<>();
         if (!subCues.isEmpty()) {
@@ -3745,7 +3863,10 @@ public class MainActivity extends AppCompatActivity {
                     out.add(tr);
                     if ((i + 1) % 10 == 0 || i + 1 == total) {
                         final int done = i + 1;
-                        ui.post(() -> setChromeStatus("翻译字幕 " + done + "/" + total));
+                        ui.post(() -> {
+                            if (isSubtitleOwner(ownerIndex, owner))
+                                setChromeStatus("翻译字幕 " + done + "/" + total);
+                        });
                     }
                 }
             } catch (Throwable t) {
@@ -3757,7 +3878,7 @@ public class MainActivity extends AppCompatActivity {
 
             if (out.isEmpty()) {
                 ui.post(() -> {
-                    restoreAsrLabel();
+                    if (isSubtitleOwner(ownerIndex, owner)) restoreAsrLabel();
                     toast("一条都没翻出来");
                 });
                 return;
@@ -3765,18 +3886,18 @@ public class MainActivity extends AppCompatActivity {
             final boolean cancelled = subTrCancel;
             final int okCount = changed;
             try {
-                java.io.File f = writeSrt(times.subList(0, out.size()), out);
+                java.io.File f = writeSrt(times.subList(0, out.size()), out, ownerName);
                 ui.post(() -> {
-                    restoreAsrLabel();
+                    if (isSubtitleOwner(ownerIndex, owner)) restoreAsrLabel();
                     toast(cancelled
                             ? "已取消，已翻的 " + okCount + " 条存成了 " + f.getName()
                             : "翻译完成 " + okCount + "/" + total + " 条 → " + f.getName());
-                    loadSrt(Uri.fromFile(f));
+                    if (isSubtitleOwner(ownerIndex, owner)) loadSrt(Uri.fromFile(f));
                 });
             } catch (Throwable t) {
                 Log.w(TAG, "写翻译字幕失败", t);
                 ui.post(() -> {
-                    restoreAsrLabel();
+                    if (isSubtitleOwner(ownerIndex, owner)) restoreAsrLabel();
                     toast("写文件失败：" + t.getMessage());
                 });
             }
@@ -3784,14 +3905,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 写成 srt，放在应用自己的目录里（不需要任何存储权限）。 */
-    private java.io.File writeSrt(List<long[]> times, List<String> texts)
+    private java.io.File writeSrt(List<long[]> times, List<String> texts, String ownerName)
             throws java.io.IOException {
         java.io.File dir = new java.io.File(getFilesDir(), "subtitles");
         if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("建不出字幕目录");
 
-        int idx = gestureCell();
-        Cell c = (idx >= 0 && idx < cells.length) ? cells[idx] : null;
-        String base = (c != null && !c.name.isEmpty()) ? c.name : "subtitle";
+        String base = ownerName == null || ownerName.isEmpty() ? "subtitle" : ownerName;
         int dot = base.lastIndexOf('.');
         if (dot > 0) base = base.substring(0, dot);
 
@@ -4076,7 +4195,7 @@ public class MainActivity extends AppCompatActivity {
         startTicker();
         if (!hintShown) {
             hintShown = true;
-            toast("点画面任意处唤出菜单，静置几秒自动收起");
+            toast("上滑下一条，下滑上一条；单路请在画面中间滑动");
         }
         Log.i(TAG, "开始播放 " + n + " 路，排布="
                 + prefs.layoutMode());
@@ -4314,7 +4433,7 @@ public class MainActivity extends AppCompatActivity {
         if (alive < 2) return;
         degradeSuggested = true;
 
-        MediaItem bad = cellIndex < picked.size() ? picked.get(cellIndex) : null;
+        MediaItem bad = cells[cellIndex].current;
         String res = bad == null || bad.videoW <= 0
                 ? "" : "（" + bad.videoW + "×" + bad.videoH + "）";
 
@@ -4379,6 +4498,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void assign(Cell c, MediaItem it, int index) {
+        c.current = it;
         c.name = it.name;
         c.videoId = it.id;
         c.displayName = it.name;
@@ -4421,7 +4541,8 @@ public class MainActivity extends AppCompatActivity {
             }
 
             applyAudio();
-            if (prefs.autoPlay() && (zoomed < 0 || zoomed == index)) mpStart(c);
+            if ((c.resumeAfterSwipe || prefs.autoPlay()) && (zoomed < 0 || zoomed == index)) mpStart(c);
+            c.resumeAfterSwipe = false;
             updateCellChrome();
             Log.i(TAG, "cell " + index + " 就绪: " + c.name + " dur=" + mpDuration(c));
             // 播放器到这一刻才算真的有了 —— 识别线程要等到这里才能起。
