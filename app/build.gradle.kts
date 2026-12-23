@@ -94,6 +94,7 @@ afterEvaluate {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
     // Material 3（含 AppCompat 与明暗切换能力）。
     // 这是本项目唯一的第三方依赖 —— 此前版本是零依赖，为了拿到
     // Material 的组件样式、涟漪反馈与 DayNight 主题才引入。

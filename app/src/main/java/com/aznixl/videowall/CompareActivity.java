@@ -13,13 +13,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 public final class CompareActivity extends AppCompatActivity {
     static void choose(MainActivity ctx, Uri uri) {
         new MaterialAlertDialogBuilder(ctx).setTitle("同片多看 · 实验")
-            .setItems(new String[]{"多区域 · 全景＋局部","时间切片 · 分段循环"},(d,mode)->{
+            .setItems(new String[]{"多区域 · 全景＋局部","时间切片 · Media3（新）","时间切片 · 系统内核（对照）"},(d,mode)->{
                 int[] sizes=mode==0 ? new int[]{3,4,5} : new int[]{2,4,6,9};
                 String[] names=new String[sizes.length];
                 for(int i=0;i<sizes.length;i++) names[i]=sizes[i]+" 路";
                 new MaterialAlertDialogBuilder(ctx).setTitle("选择路数 · 建议先试最少路数")
-                    .setItems(names,(dialog,index)->ctx.startActivity(new Intent(ctx,CompareActivity.class)
-                        .setData(uri).putExtra("slice",mode==1).putExtra("count",sizes[index]))).show();
+                    .setItems(names,(dialog,index)->ctx.startActivity(new Intent(ctx,mode==1 ? SliceActivity.class : CompareActivity.class)
+                        .setData(uri).putExtra("slice",mode!=0).putExtra("count",sizes[index]))).show();
             }).show();
     }
 

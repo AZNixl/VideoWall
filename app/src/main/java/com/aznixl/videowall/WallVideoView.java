@@ -111,7 +111,7 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
         transform();
     }
 
-    private void videoSize(int w, int h) {
+    void videoSize(int w, int h) {
         if (w <= 0 || h <= 0) return;
         videoWidth = w;
         videoHeight = h;
