@@ -22,7 +22,7 @@ public final class SliceActivity extends AppCompatActivity {
     private int n,focus;
     private long duration;
     private int budget, generation;
-    private boolean opened;
+    private volatile boolean opened;
     private String stage="准备";
     private static final int MB=1024*1024;
     private static String memory(){
@@ -33,19 +33,69 @@ public final class SliceActivity extends AppCompatActivity {
         stage=event;
         getSharedPreferences("slice_diag",0).edit().putString("last",event+" · "+n+" 路 · 堆 "+memory()+" · "+new java.util.Date()).apply();
     }
-    static void diagnostics(android.app.Activity ctx){
-        StringBuilder msg=new StringBuilder("最近采样（不是崩溃结论）\n").append(ctx.getSharedPreferences("slice_diag",0).getString("last","暂无"));
-        if(Build.VERSION.SDK_INT>=30){
+    private volatile long heartbeat;
+    private volatile String operation="启动";
+    private Thread watcher;
+    private void watch(){
+        heartbeat=SystemClock.uptimeMillis();
+        Thread main=Looper.getMainLooper().getThread();
+        watcher=new Thread(()->{
+            long saved=-1;
             try{
-                android.app.ActivityManager am=ctx.getSystemService(android.app.ActivityManager.class);
-                for(android.app.ApplicationExitInfo e:am.getHistoricalProcessExitReasons(null,0,3)){
-                    int k=e.getReason();
-                    String reason=k==3?"低内存":k==4?"Java 崩溃":k==5?"原生崩溃":k==6?"无响应":"原因码 "+k;
-                    msg.append("\n\n").append(new java.util.Date(e.getTimestamp())).append(" · ").append(reason).append(" · PSS ").append(e.getPss()/1024).append(" MB");
+                while(!Thread.currentThread().isInterrupted()){
+                    Thread.sleep(500);
+                    long stamp=heartbeat;
+                    if(!opened || stamp==saved || SystemClock.uptimeMillis()-stamp<2000)continue;
+                    saved=stamp;
+                    StringBuilder trace=new StringBuilder(new java.util.Date()+" · "+operation+" · "+memory());
+                    for(StackTraceElement frame:main.getStackTrace()){
+                        trace.append("\n").append(frame);
+                        if(trace.length()>1800)break;
+                    }
+                    getSharedPreferences("slice_diag",0).edit().putString("stall",trace.toString()).commit();
                 }
-            }catch(RuntimeException ignored){msg.append("\n系统记录不可用");}
-        }
-        new MaterialAlertDialogBuilder(ctx).setTitle("切片诊断 · 应用进程退出历史").setMessage(msg.toString()).setPositiveButton("关闭",null).show();
+            }catch(InterruptedException ignored){}
+        },"SliceWatch");
+        watcher.start();
+    }
+    static void diagnostics(android.app.Activity ctx){
+        new Thread(()->{
+            android.content.SharedPreferences sp=ctx.getSharedPreferences("slice_diag",0);
+            StringBuilder msg=new StringBuilder("最近运行采样\n").append(sp.getString("last","暂无"));
+            if(Build.VERSION.SDK_INT>=30)try{
+                android.app.ActivityManager am=ctx.getSystemService(android.app.ActivityManager.class);
+                boolean found=false;
+                for(android.app.ApplicationExitInfo e:am.getHistoricalProcessExitReasons(null,0,8)){
+                    int k=e.getReason();
+                    msg.append("\n").append(new java.util.Date(e.getTimestamp())).append(" · ")
+                       .append(k==6?"ANR":k==16?"应用更新":"原因 "+k);
+                    if(k!=6 || found)continue;
+                    try(java.io.InputStream in=e.getTraceInputStream()){
+                        if(in==null)continue;
+                        java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(in));
+                        String line;int lines=0;
+                        for(int j=0;j<4000 && (line=reader.readLine())!=null;j++){
+                            if(line.startsWith("\"main\"")){found=true;msg.append("\n系统主线程：");}
+                            if(!found)continue;
+                            if(line.isEmpty()||lines>=22)break;
+                            String t=line.trim();
+                            if(t.startsWith("at ")||t.startsWith("native:")||t.startsWith("\"main\"")||t.startsWith("- waiting")){
+                                msg.append("\n").append(t);lines++;
+                            }
+                        }
+                    }catch(Exception ignored){}
+                }
+                if(!found)msg.append("\n系统未提供可读的 ANR 主线程栈");
+            }catch(RuntimeException ignored){msg.append("\n退出记录不可用");}
+            msg.append("\n\n最近主线程延迟采样（不等于 ANR）\n").append(sp.getString("stall","暂无"));
+            ctx.runOnUiThread(()->{
+                if(ctx.isFinishing()||ctx.isDestroyed())return;
+                new MaterialAlertDialogBuilder(ctx).setTitle("切片诊断").setMessage(msg.toString())
+                    .setNeutralButton("复制诊断",(d,w)->ctx.getSystemService(android.content.ClipboardManager.class)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("切片诊断",msg.toString())))
+                    .setPositiveButton("关闭",null).show();
+            });
+        },"ReadExit").start();
     }
     private void audio(int i,boolean on){
         ExoPlayer p=engines[i];if(p==null||broken[i])return;
@@ -156,7 +206,7 @@ public final class SliceActivity extends AppCompatActivity {
     private long cut(int i){return duration*i/n;}
     private void open(){
         if(opened)return;
-        opened=true;
+        heartbeat=SystemClock.uptimeMillis();opened=true;
         budget=(int)Math.max(2*MB,Math.min(12*MB,Runtime.getRuntime().maxMemory()/5/n));
         record("初始化，每路目标 "+budget/MB+" MB");
         play.setEnabled(true);bar.setEnabled(true);
@@ -167,11 +217,12 @@ public final class SliceActivity extends AppCompatActivity {
         select(0);runWall(new Prefs(this).autoPlay());ui.post(tick);
     }
     private void prepare(int i){
+        operation="初始化第"+(i+1)+"路";
         try{
             androidx.media3.exoplayer.DefaultLoadControl control=new androidx.media3.exoplayer.DefaultLoadControl.Builder()
                     .setBufferDurationsMs(1200,3500,300,600)
                     .setTargetBufferBytes(budget).setPrioritizeTimeOverSizeThresholds(false).build();
-            ExoPlayer p=new ExoPlayer.Builder(this).setLoadControl(control).build();engines[i]=p;
+            ExoPlayer p=new ExoPlayer.Builder(this).setLoadControl(control).setReleaseTimeoutMs(350).build();engines[i]=p;
             audio(i,focus==i && new Prefs(this).audioMode()!=Prefs.AUDIO_MUTE);
             p.setVideoTextureView(views[i]);
             p.setRepeatMode(Player.REPEAT_MODE_ONE);
@@ -193,7 +244,7 @@ public final class SliceActivity extends AppCompatActivity {
             p.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(getIntent().getData())
                 .setClippingConfiguration(clip).build());
             p.prepare();
-            if(generation>0)seekOne(i,lastValue);
+            if(generation>0 && (i-baseSlot+n)%n<nextSlot)seekOne(i,lastValue);
             p.setPlayWhenReady(playing);
         }catch(RuntimeException ex){broken[i]=true;labels[i].setText("初始化失败");}
     }
@@ -210,22 +261,32 @@ public final class SliceActivity extends AppCompatActivity {
         for(ExoPlayer p:engines)if(p!=null)p.setPlayWhenReady(playing);
     }
     private int lastValue;
+    private int nextSlot,baseSlot;
+    private long started;
+    private final Runnable advance=new Runnable(){public void run(){
+        if(!foreground||isFinishing()||nextSlot>=n)return;
+        long now=SystemClock.elapsedRealtime();
+        if(nextSlot>0){
+            int prev=(baseSlot+nextSlot-1)%n;
+            if(requested[prev]>0 && !broken[prev] && now-started<700){ui.postDelayed(this,50);return;}
+        }
+        int slot=(baseSlot+nextSlot++)%n;
+        started=now;
+        seekOne(slot,lastValue);
+        if(nextSlot<n)ui.postDelayed(this,80);
+    }};
     private void seekAll(int value){
         if(!foreground||!opened)return;
-        int batch=++generation;
-        lastValue=value;
+        generation++;lastValue=value;nextSlot=0;baseSlot=focus;
+        ui.removeCallbacks(advance);
         record("拖动定位 "+value/100+"%");
-        for(int j=0;j<n;j++){
-            int slot=(focus+j)%n;
-            ui.postDelayed(()->{
-                if(foreground && batch==generation && !isFinishing())seekOne(slot,value);
-            },j*90L);
-        }
+        ui.postDelayed(advance,100);
     }
     private void seekOne(int i,int value){
         if(broken[i]||engines[i]==null)return;
         long len=cut(i+1)-cut(i);
         requested[i]=SystemClock.elapsedRealtime();first[i]=0;
+        operation="定位第"+(i+1)+"路";
         try{engines[i].seekTo(Math.min(len-200,len*value/10000));}
         catch(RuntimeException ex){
             broken[i]=true;labels[i].setText("定位失败");record("定位异常 "+ex.getClass().getSimpleName());
@@ -235,6 +296,8 @@ public final class SliceActivity extends AppCompatActivity {
     private long sampled;
     private final Runnable tick=new Runnable(){public void run(){
         if(!foreground)return;
+        heartbeat=SystemClock.uptimeMillis();
+        operation="刷新状态";
         int ready=0;long slow=0;
         for(int i=0;i<n;i++){
             ExoPlayer p=engines[i];if(p==null||broken[i])continue;
@@ -255,13 +318,13 @@ public final class SliceActivity extends AppCompatActivity {
         }
         ui.postDelayed(this,250);
     }};
-    @Override protected void onResume(){super.onResume();foreground=true;if(duration>0){
+    @Override protected void onResume(){super.onResume();foreground=true;watch();if(duration>0){
             if(!opened)open();else{
                 for(int i=0;i<n;i++)if(!broken[i]&&engines[i]==null)prepare(i);
                 ui.removeCallbacks(tick);ui.post(tick);
             }
         }}
-    @Override protected void onPause(){foreground=false;ui.removeCallbacks(tick);seeking=false;if(play!=null)runWall(false);super.onPause();}
+    @Override protected void onPause(){foreground=false;operation="暂停";ui.removeCallbacks(advance);ui.removeCallbacks(tick);seeking=false;if(play!=null)runWall(false);if(watcher!=null)watcher.interrupt();super.onPause();}
     @Override protected void onDestroy(){
         ui.removeCallbacksAndMessages(null);
         for(ExoPlayer p:engines)if(p!=null)p.release();
