@@ -220,5 +220,8 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int w, int h) {
         transform();
     }
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+    long frameTime;
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {
+        frameTime=android.os.SystemClock.uptimeMillis();
+    }
 }

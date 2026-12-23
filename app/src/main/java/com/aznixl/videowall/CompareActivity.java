@@ -33,6 +33,9 @@ public final class CompareActivity extends AppCompatActivity {
     private WallVideoView[] views;
     private MediaPlayer[] players;
     private TextView[] labels;
+    private final long[] since=new long[9];
+    private final int[] retries=new int[9];
+    private int repairing=-1;
     private boolean[] pending;
     private int waiting, queued=-1, drift;
     private long settled;
@@ -119,6 +122,20 @@ public final class CompareActivity extends AppCompatActivity {
             mp.setOnSeekCompleteListener(done->{
                 if(failed || done!=players[i] || !pending[i])return;
                 pending[i]=false;
+                if(slice && repairing==i){
+                    repairing=-1;
+                    waiting=0;
+                    ui.removeCallbacks(timeout);
+                    since[i]=SystemClock.uptimeMillis();
+                    status.setText("时间切片");
+                    if(seeking){queued=-1;return;}
+                    if(queued>=0){int value=queued;queued=-1;seekAll(value);return;}
+                    if(playing && foreground){
+                        try{done.start();}catch(RuntimeException ex){fail("分段恢复失败");return;}
+                        ui.removeCallbacks(tick);ui.postDelayed(tick,100);
+                    }
+                    return;
+                }
                 if(--waiting!=0)return;
                 ui.removeCallbacks(timeout);
                 if(seeking){queued=-1;return;}
@@ -175,13 +192,14 @@ public final class CompareActivity extends AppCompatActivity {
         pausePlayers();
         if(failed)return;
         drift=0;
+        java.util.Arrays.fill(retries,0);
         waiting=n;
         status.setText("定位中…");
         ui.postDelayed(timeout,12000);
         try{
             for(int i=0;i<n;i++){
                 int len=end(i)-start(i);
-                int offset=(int)Math.min(len-150L,(long)len*value/10000);
+                int offset=(int)Math.min(len-(slice ? Math.min(750,len/4) : 150L),(long)len*value/10000);
                 int target=start(i)+offset;
                 pending[i]=true;
                 if(Build.VERSION.SDK_INT>=26)players[i].seekTo(target,MediaPlayer.SEEK_CLOSEST);
@@ -197,9 +215,33 @@ public final class CompareActivity extends AppCompatActivity {
         if(!on){pausePlayers();return;}
         if(waiting>0 || seeking)return;
         try{
+            java.util.Arrays.fill(since,SystemClock.uptimeMillis());
             for(MediaPlayer p:players)p.start();
             ui.postDelayed(tick,100);
         }catch(RuntimeException ex){fail("播放失败，请减少路数");}
+    }
+    // A seek callback does not guarantee that TextureView has received a frame.
+    private boolean recoverSlice(long now,int clock){
+        for(int i=0;i<n;i++){
+            long frame=views[i].frameTime;
+            if(now-Math.max(frame,since[i])<1800)continue;
+            if(retries[i]>=2){status.setText("第 "+(i+1)+" 路停帧");continue;}
+            int offset=clock;
+            if(i==0 && n>1 && now-views[1].frameTime<800)
+                offset=players[1].getCurrentPosition()-start(1);
+            int target=Math.max(start(i),Math.min(end(i)-300,start(i)+offset));
+            int attempt=++retries[i];
+            MediaPlayer p=players[i];
+            if(p.isPlaying())p.pause();
+            repairing=i;waiting=1;pending[i]=true;
+            status.setText("恢复第 "+(i+1)+" 路");
+            ui.postDelayed(timeout,12000);
+            if(Build.VERSION.SDK_INT>=26){
+                p.seekTo(Math.min(end(i)-100,target+(attempt==1 ? 180 : 400)),MediaPlayer.SEEK_CLOSEST);
+            } else p.seekTo(target);
+            return true;
+        }
+        return false;
     }
     private final Runnable tick=new Runnable(){public void run(){
         if(!playing||failed||seeking||waiting>0||!foreground)return;
@@ -210,6 +252,10 @@ public final class CompareActivity extends AppCompatActivity {
             long age=SystemClock.uptimeMillis()-settled;
             // 用第一路控制公共回环，不再按每个窗口的旧时间戳反复跳转。
             if(slice && clock>=end(0) && age>120){seekAll(0);return;}
+            if(slice){
+                if(!recoverSlice(SystemClock.uptimeMillis(),clock))ui.postDelayed(this,100);
+                return;
+            }
             boolean behind=false;
             for(int i=1;i<n;i++){
                 MediaPlayer p=players[i];
