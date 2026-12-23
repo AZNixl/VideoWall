@@ -14,8 +14,8 @@ android {
         applicationId = "com.aznixl.videowall"
         minSdk = 24
         targetSdk = 36
-        versionCode = 25
-        versionName = "3.2"
+        versionCode = 26
+        versionName = "4.0"
     }
 
     // 发布签名。

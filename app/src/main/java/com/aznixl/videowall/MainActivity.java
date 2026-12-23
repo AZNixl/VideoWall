@@ -1675,7 +1675,7 @@ public class MainActivity extends AppCompatActivity {
         startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
                 WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));
         startButton.setTextColor(ready ? ON_ACCENT : MUTED);
-        startButton.setText(ready ? "开始播放 · " + count + " 路" : "选择视频后播放 · 多路实验版");
+        startButton.setText(ready ? "开始播放 · " + count + " 路" : "选择视频后播放");
     }
 
     private void refreshPickUi() {
@@ -2263,7 +2263,7 @@ public class MainActivity extends AppCompatActivity {
             picked.remove(it);
         } else {
             if (picked.size() >= EXPERIMENT_LIMIT) {
-                toast("实验版最多选择 " + EXPERIMENT_LIMIT + " 个视频");
+                toast("最多选择 " + EXPERIMENT_LIMIT + " 个视频");
                 return;
             }
             picked.add(it);
@@ -5084,7 +5084,7 @@ public class MainActivity extends AppCompatActivity {
         final List<MediaItem> want = new ArrayList<>(picked);
         final int request = ++prepareRequest;
         if (want.size() > EXPERIMENT_LIMIT) {
-            toast("视频数量超出实验版安全范围");
+            toast("视频数量超出安全范围");
             return;
         }
 
@@ -5824,7 +5824,7 @@ public class MainActivity extends AppCompatActivity {
     private void chooseWindowFolder(Cell replace) {
         if (!canManageWindows() || (replace != null && !liveOwner(replace))) return;
         if (replace == null && assignedCount >= EXPERIMENT_LIMIT) {
-            toast("实验版最多同时选择 " + EXPERIMENT_LIMIT + " 路");
+            toast("最多同时选择 " + EXPERIMENT_LIMIT + " 路");
             return;
         }
         Map<Long, String> hidden = Prefs.parseFolders(prefs.excludedFolders());

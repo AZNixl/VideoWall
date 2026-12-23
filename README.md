@@ -1,12 +1,22 @@
 # 视频墙 VideoWall
 
-至多 4 路视频同时铺满屏幕播放的 Android 应用。
+## VideoWall v4.0 · 多路视频墙
+
+- 支持动态宫格、横排、顶部固定和主副屏布局。长按编号交换位置，拖动分隔把手调整比例。
+- 上下滑换片、左右滑调进度、双指缩放和平移。长按布局键管理窗口、换源与收藏。
+- 点击播放键旁的「自动换片」，开启定时随机、播完随机或同目录顺序播放。支持逐路来源、倒计时和锁定。
+- 长按音频键独立混音，支持单路独听、焦点增强和静音。首页可恢复最近的视频墙。
+- 设置按场景分类，保留本地字幕识别及翻译设置。
+
+Android 7.0+，ARM64 / ARMv7。最多选择 16 路，实际并发取决于设备和视频规格。仅支持本地视频。使用项目正式签名的旧版可覆盖安装。
+
+下方旧版说明如有差异，以 v4.0 界面为准。
 
 - 项目地址：<https://github.com/AZNixl/VideoWall>
 - **下载**：<https://github.com/AZNixl/VideoWall/releases> —— 取 `VideoWall-<版本>-release.apk`，用发布密钥签名
 - 包名 `com.aznixl.videowall` · minSdk 24 / targetSdk 36
-- 第三方依赖只有 **Material Components**（Material 3 主题 + 明暗切换）
-- 视频解码/渲染全部走平台 API：`VideoView` / `MediaPlayer`
+- 界面组件使用 **Material Components**（Material 3 主题 + 明暗切换）
+- 视频解码/渲染全部走平台 API：`TextureView` / `MediaPlayer`
 - 版本历史与踩坑记录见 [CHANGELOG.md](CHANGELOG.md)
 
 最初的东西是一份 Tasker「Java 代码」动作里的 650 行内嵌脚本，本工程把它重写成正规 `Activity`，
