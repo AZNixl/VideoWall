@@ -34,8 +34,11 @@ public final class CompareActivity extends AppCompatActivity {
     private MediaPlayer[] players;
     private TextView[] labels;
     private final long[] since=new long[9];
-    private final int[] retries=new int[9];
-    private int repairing=-1;
+    private final boolean[] buffering=new boolean[9];
+    private final int[] lastPosition=new int[9];
+    private final long[] advanced=new long[9];
+    private int cursor, inFlight, goal;
+    private long startedAt;
     private boolean[] pending;
     private int waiting, queued=-1, drift;
     private long settled;
@@ -119,29 +122,36 @@ public final class CompareActivity extends AppCompatActivity {
         view.setOnPreparedListener(mp->{
             if(failed || isFinishing())return;
             players[i]=mp;mp.setVolume(0,0);
+            if(slice)mp.setOnInfoListener((p,what,extra)->{
+                if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START)buffering[i]=true;
+                if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END)buffering[i]=false;
+                if(waiting>0&&!failed)reportSeek();
+                return false;
+            });
             mp.setOnSeekCompleteListener(done->{
                 if(failed || done!=players[i] || !pending[i])return;
                 pending[i]=false;
-                if(slice && repairing==i){
-                    repairing=-1;
-                    waiting=0;
-                    ui.removeCallbacks(timeout);
-                    since[i]=SystemClock.uptimeMillis();
-                    status.setText("时间切片");
-                    if(seeking){queued=-1;return;}
-                    if(queued>=0){int value=queued;queued=-1;seekAll(value);return;}
-                    if(playing && foreground){
-                        try{done.start();}catch(RuntimeException ex){fail("分段恢复失败");return;}
-                        ui.removeCallbacks(tick);ui.postDelayed(tick,100);
+                if(slice){
+                    inFlight--;
+                    waiting--;
+                    if(queued>=0 || seeking){
+                        if(inFlight>0)return;
+                        waiting=0;
+                        ui.removeCallbacks(timeout);
+                        if(seeking){queued=-1;return;}
+                        int value=queued;queued=-1;seekAll(value);return;
                     }
-                    return;
+                    if(waiting>0){pump();return;}
                 }
-                if(--waiting!=0)return;
+                if(!slice && --waiting!=0)return;
                 ui.removeCallbacks(timeout);
                 if(seeking){queued=-1;return;}
                 if(queued>=0){int value=queued;queued=-1;seekAll(value);return;}
                 settled=SystemClock.uptimeMillis();
-                status.setText(slice ? "时间切片" : "多区域");
+                if(slice){
+                    status.setText("定位 "+(settled-startedAt)+"ms");
+                    for(int k=0;k<n;k++)labels[k].setText(PlayerUi.time(start(k))+" – "+PlayerUi.time(end(k)));
+                }else status.setText("多区域");
                 if(playing && foreground)runWall(true);
             });
             if(++ready==n)initPlayback();
@@ -192,10 +202,14 @@ public final class CompareActivity extends AppCompatActivity {
         pausePlayers();
         if(failed)return;
         drift=0;
-        java.util.Arrays.fill(retries,0);
+
         waiting=n;
         status.setText("定位中…");
-        ui.postDelayed(timeout,12000);
+        ui.postDelayed(timeout,slice?30000:12000);
+        if(slice){
+            goal=value;cursor=inFlight=0;startedAt=SystemClock.uptimeMillis();
+            pump();return;
+        }
         try{
             for(int i=0;i<n;i++){
                 int len=end(i)-start(i);
@@ -220,28 +234,34 @@ public final class CompareActivity extends AppCompatActivity {
             ui.postDelayed(tick,100);
         }catch(RuntimeException ex){fail("播放失败，请减少路数");}
     }
-    // A seek callback does not guarantee that TextureView has received a frame.
-    private boolean recoverSlice(long now,int clock){
+    private void reportSeek(){
+        status.setText("定位 "+(n-waiting)+"/"+n);
+        for(int i=0;i<n;i++)labels[i].setText((i+1)+" · "+(buffering[i]?"缓冲中":pending[i]?"定位中":i>=cursor?"排队":"就绪"));
+    }
+    private void pump(){
+        try{
+            while(!failed && cursor<n && inFlight<2){
+                int i=cursor++;
+                int len=end(i)-start(i);
+                int pos=start(i)+(int)Math.min(len-Math.min(750,len/4),(long)len*goal/10000);
+                pending[i]=true;inFlight++;
+                if(Build.VERSION.SDK_INT>=26)players[i].seekTo(pos,MediaPlayer.SEEK_CLOSEST);
+                else players[i].seekTo(pos);
+            }
+            reportSeek();
+        }catch(RuntimeException ex){fail("切片定位失败");}
+    }
+    private void inspectFrames(long now){
         for(int i=0;i<n;i++){
-            long frame=views[i].frameTime;
-            if(now-Math.max(frame,since[i])<1800)continue;
-            if(retries[i]>=2){status.setText("第 "+(i+1)+" 路停帧");continue;}
-            int offset=clock;
-            if(i==0 && n>1 && now-views[1].frameTime<800)
-                offset=players[1].getCurrentPosition()-start(1);
-            int target=Math.max(start(i),Math.min(end(i)-300,start(i)+offset));
-            int attempt=++retries[i];
-            MediaPlayer p=players[i];
-            if(p.isPlaying())p.pause();
-            repairing=i;waiting=1;pending[i]=true;
-            status.setText("恢复第 "+(i+1)+" 路");
-            ui.postDelayed(timeout,12000);
-            if(Build.VERSION.SDK_INT>=26){
-                p.seekTo(Math.min(end(i)-100,target+(attempt==1 ? 180 : 400)),MediaPlayer.SEEK_CLOSEST);
-            } else p.seekTo(target);
-            return true;
+            int pos=players[i].getCurrentPosition();
+            if(pos!=lastPosition[i])advanced[i]=now;
+            lastPosition[i]=pos;
+            boolean frozen=now-Math.max(views[i].frameTime,since[i])>1500;
+            String message=buffering[i]?"缓冲中":frozen ?
+                (now-Math.max(advanced[i],since[i])>1200?"进度停滞":"画面停帧") : null;
+            String text=message==null?PlayerUi.time(start(i))+" – "+PlayerUi.time(end(i)):(i+1)+" · "+message;
+            if(!text.contentEquals(labels[i].getText()))labels[i].setText(text);
         }
-        return false;
     }
     private final Runnable tick=new Runnable(){public void run(){
         if(!playing||failed||seeking||waiting>0||!foreground)return;
