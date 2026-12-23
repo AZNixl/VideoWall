@@ -188,7 +188,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout listContainer;
     private TextView breadcrumb;
     private LinearLayout slotsBar;
-    private TextView startButton;
+    private TextView startButton, compare;
     /** 顶栏的主题切换键（图标表示当前是亮色还是暗色）。 */
     private ImageView themeButton;
     /** 顶栏的文件夹排布切换键（图标）。 */
@@ -1606,6 +1606,18 @@ public class MainActivity extends AppCompatActivity {
         slotScroller.addView(slotsBar, new FrameLayout.LayoutParams(-2, -2));
         pickBottomBar.addView(slotScroller, new LinearLayout.LayoutParams(-1, -2));
 
+        compare = new TextView(this);
+        compare.setGravity(Gravity.CENTER);
+        compare.setMinHeight(d(48));
+        compare.setTextSize(17);
+        compare.setTextColor(ACCENT);
+        compare.setText("同片多看  ·  多区域 / 时间切片");
+        compare.setBackground(WallUi.ripple(this, CHIP, 12, ACCENT));
+        compare.setVisibility(View.GONE);
+        compare.setOnClickListener(v -> {
+            if (picked.size()==1) CompareActivity.choose(this,picked.get(0).uri());
+        });
+        pickBottomBar.addView(compare);
         startButton = new TextView(this);
         startButton.setText("先选视频");
         startButton.setTextColor(TEXT3);
@@ -1671,6 +1683,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         boolean ready = count > 0;
+        compare.setVisibility(count==1 ? View.VISIBLE : View.GONE);
         startButton.setEnabled(ready);
         startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
                 WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));
