@@ -33,7 +33,13 @@ public final class CompareActivity extends AppCompatActivity {
     private WallVideoView[] views;
     private MediaPlayer[] players;
     private TextView[] labels;
-    private long[] lastSeek;
+    private boolean[] pending;
+    private int waiting, queued=-1, drift;
+    private long settled;
+    private boolean corrected;
+    private final Runnable timeout=()->{
+        if(waiting>0 && !failed) fail("定位超时，请返回后减少路数重试");
+    };
     private int dp(int v){ return WallUi.dp(this,v); }
     private TextView button(String name,View.OnClickListener click){
         TextView t=new TextView(this);
@@ -47,7 +53,7 @@ public final class CompareActivity extends AppCompatActivity {
         n=getIntent().getIntExtra("count",0); slice=getIntent().getBooleanExtra("slice",false);
         if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
         players=new MediaPlayer[n]; views=new WallVideoView[n]; boxes=new FrameLayout[n];
-        labels=new TextView[n]; lastSeek=new long[n];
+        labels=new TextView[n]; pending=new boolean[n];
         LinearLayout page=new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0xff000000);
         page.setOnApplyWindowInsetsListener((v,in)->{
@@ -65,8 +71,8 @@ public final class CompareActivity extends AppCompatActivity {
         bar.setContentDescription(slice ? "各段相对进度" : "公共进度");
         page.addView(bar,new LinearLayout.LayoutParams(-1,dp(48)));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onStartTrackingTouch(SeekBar b){seeking=true;}
-            public void onStopTrackingTouch(SeekBar b){seeking=false;seekAll(b.getProgress());}
+            public void onStartTrackingTouch(SeekBar b){seeking=true;pausePlayers();}
+            public void onStopTrackingTouch(SeekBar b){seeking=false;corrected=false;seekAll(b.getProgress());}
             public void onProgressChanged(SeekBar b,int p,boolean user){if(user&&!seeking)seekAll(p);}
         });
         for(int i=0;i<n;i++) add(i);
@@ -110,13 +116,22 @@ public final class CompareActivity extends AppCompatActivity {
         view.setOnPreparedListener(mp->{
             if(failed || isFinishing())return;
             players[i]=mp;mp.setVolume(0,0);
+            mp.setOnSeekCompleteListener(done->{
+                if(failed || done!=players[i] || !pending[i])return;
+                pending[i]=false;
+                if(--waiting!=0)return;
+                ui.removeCallbacks(timeout);
+                if(seeking){queued=-1;return;}
+                if(queued>=0){int value=queued;queued=-1;seekAll(value);return;}
+                settled=SystemClock.uptimeMillis();
+                status.setText(slice ? "时间切片" : "多区域");
+                if(playing && foreground)runWall(true);
+            });
             if(++ready==n)initPlayback();
         });
         view.setOnCompletionListener(mp->{
-            if(playing&&!failed){
-                seek(i,start(i));
-                if(!failed && playing)try{mp.start();}catch(RuntimeException ex){fail("重播失败");}
-            }
+            if(!failed && playing && foreground && !seeking && waiting==0
+                    && mp==players[i] && !mp.isPlaying()) seekAll(0);
         });
     }
     private int start(int i){return slice ? (int)((long)duration*i/n) : 0;}
@@ -145,49 +160,76 @@ public final class CompareActivity extends AppCompatActivity {
             if(players[k]!=null)try{players[k].setVolume(level,level);}catch(RuntimeException ignored){}
         }
     }
-    private void seek(int i,int pos){
+    private void pausePlayers(){
+        ui.removeCallbacks(tick);
+        if(failed || !initialized)return;
         try{
-            lastSeek[i]=SystemClock.uptimeMillis();
-            if(Build.VERSION.SDK_INT>=26)players[i].seekTo(pos,MediaPlayer.SEEK_CLOSEST);
-            else players[i].seekTo(pos);
-        }catch(RuntimeException e){fail("定位失败");}
+            for(MediaPlayer p:players)if(p.isPlaying())p.pause();
+        }catch(RuntimeException ex){fail("暂停失败");}
     }
+
+    // 一次只发一批，上一批全部返回后再处理最新目标。
     private void seekAll(int value){
-        if(!initialized||failed)return;
-        for(int i=0;i<n;i++)seek(i,start(i)+(int)((long)(end(i)-start(i)-1)*value/10000));
+        if(!initialized || failed)return;
+        if(waiting>0){queued=value;return;}
+        pausePlayers();
+        if(failed)return;
+        drift=0;
+        waiting=n;
+        status.setText("定位中…");
+        ui.postDelayed(timeout,12000);
+        try{
+            for(int i=0;i<n;i++){
+                int len=end(i)-start(i);
+                int offset=(int)Math.min(len-150L,(long)len*value/10000);
+                int target=start(i)+offset;
+                pending[i]=true;
+                if(Build.VERSION.SDK_INT>=26)players[i].seekTo(target,MediaPlayer.SEEK_CLOSEST);
+                else players[i].seekTo(target);
+            }
+        }catch(RuntimeException ex){fail("定位失败");}
     }
     private void runWall(boolean on){
         if(!initialized||failed||on&&!foreground)return;
-        ui.removeCallbacks(tick);playing=on;
+        playing=on;
+        play.setText(on?"暂停":"播放");
+        ui.removeCallbacks(tick);
+        if(!on){pausePlayers();return;}
+        if(waiting>0 || seeking)return;
         try{
-            for(MediaPlayer p:players)if(on)p.start();else if(p.isPlaying())p.pause();
-            play.setText(on?"暂停":"播放");if(on)ui.postDelayed(tick,100);
-        }catch(RuntimeException e){fail("播放失败，请减少路数");}
+            for(MediaPlayer p:players)p.start();
+            ui.postDelayed(tick,100);
+        }catch(RuntimeException ex){fail("播放失败，请减少路数");}
     }
     private final Runnable tick=new Runnable(){public void run(){
-        if(!playing||failed)return;
+        if(!playing||failed||seeking||waiting>0||!foreground)return;
         try{
             int clock=players[0].getCurrentPosition();
-            if(!seeking){
-                bar.setProgress((int)Math.min(10000,clock*10000L/end(0)));
-                long now=SystemClock.uptimeMillis();
-                for(int i=0;i<n;i++){
-                    if(!slice && now-lastSeek[i]<650)continue;
-                    int pos=players[i].getCurrentPosition();
-                    if(slice && pos>=end(i))seek(i,start(i));
-                    if(!slice && i>0 && Math.abs(pos-clock)>250)seek(i,clock);
-                }
+            int progress=(int)Math.min(10000,clock*10000L/end(0));
+            bar.setProgress(progress);
+            long age=SystemClock.uptimeMillis()-settled;
+            // 用第一路控制公共回环，不再按每个窗口的旧时间戳反复跳转。
+            if(slice && clock>=end(0) && age>120){seekAll(0);return;}
+            boolean behind=false;
+            for(int i=1;i<n;i++){
+                MediaPlayer p=players[i];
+                if(!p.isPlaying() && age>500)p.start();
+                if(!slice && Math.abs(p.getCurrentPosition()-clock)>400)behind=true;
             }
+            drift=behind && age>1000 ? drift+1 : 0;
+            if(drift>=6 && !corrected && progress<9500){
+                corrected=true;seekAll(progress);return;
+            }
+            ui.postDelayed(this,100);
         }catch(RuntimeException e){fail("播放中断");}
-        if(!failed)ui.postDelayed(this,100);
     }};
     private void fail(String reason){
         if(failed)return;
-        failed=true;playing=false;ui.removeCallbacks(tick);status.setText(reason);play.setEnabled(false);bar.setEnabled(false);
+        failed=true;playing=false;ui.removeCallbacks(timeout);ui.removeCallbacks(tick);status.setText(reason);play.setEnabled(false);bar.setEnabled(false);
         for(WallVideoView v:views)if(v!=null)v.stopPlayback();
         Toast.makeText(this,reason,Toast.LENGTH_LONG).show();
     }
     @Override protected void onResume(){super.onResume();foreground=true;initPlayback();}
-    @Override protected void onPause(){foreground=false;runWall(false);super.onPause();}
+    @Override protected void onPause(){foreground=false;seeking=false;queued=-1;runWall(false);super.onPause();}
     @Override protected void onDestroy(){failed=true;ui.removeCallbacksAndMessages(null);if(views!=null)for(WallVideoView v:views)if(v!=null)v.stopPlayback();super.onDestroy();}
 }
