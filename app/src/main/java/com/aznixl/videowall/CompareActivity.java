@@ -273,7 +273,7 @@ public final class CompareActivity extends AppCompatActivity {
             // 用第一路控制公共回环，不再按每个窗口的旧时间戳反复跳转。
             if(slice && clock>=end(0) && age>120){seekAll(0);return;}
             if(slice){
-                if(!recoverSlice(SystemClock.uptimeMillis(),clock))ui.postDelayed(this,100);
+                inspectFrames(SystemClock.uptimeMillis());ui.postDelayed(this,100);
                 return;
             }
             boolean behind=false;
