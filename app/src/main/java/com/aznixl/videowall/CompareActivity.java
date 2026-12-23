@@ -9,22 +9,23 @@ import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
-/** 单文件实验页，不写入常规视频墙的进度和会话。 */
+/** 同片多看，不写入常规视频墙的进度和会话。 */
 public final class CompareActivity extends AppCompatActivity {
     static void choose(MainActivity ctx, Uri uri) {
-        new MaterialAlertDialogBuilder(ctx).setTitle("同片多看 · 实验")
-            .setItems(new String[]{"多区域 · 全景＋局部","时间切片 · Media3（新）","时间切片 · 系统内核（对照）","切片诊断 · 上次退出"},(d,mode)->{
-                if(mode==3){SliceActivity.diagnostics(ctx);return;}
+        new MaterialAlertDialogBuilder(ctx).setTitle("同片多看")
+            .setItems(new String[]{"多区域 · 全景＋局部","时间切片","切片诊断"},(d,mode)->{
+                if(mode==2){SliceActivity.diagnostics(ctx);return;}
                 int[] sizes=mode==0 ? new int[]{3,4,5} : new int[]{2,4,6,9};
                 String[] names=new String[sizes.length];
                 for(int i=0;i<sizes.length;i++) names[i]=sizes[i]+" 路";
-                new MaterialAlertDialogBuilder(ctx).setTitle("选择路数 · 建议先试最少路数")
+                new MaterialAlertDialogBuilder(ctx).setTitle("选择路数")
                     .setItems(names,(dialog,index)->ctx.startActivity(new Intent(ctx,mode==1 ? SliceActivity.class : CompareActivity.class)
-                        .setData(uri).putExtra("slice",mode!=0).putExtra("count",sizes[index]))).show();
+                        .setData(uri).putExtra("count",sizes[index]))).show();
             }).show();
     }
 
     private final Handler ui=new Handler(Looper.getMainLooper());
+    private CompareOverlay overlay;
     private FrameLayout grid;
     private TextView play, status;
     private SeekBar bar;
@@ -49,11 +50,11 @@ public final class CompareActivity extends AppCompatActivity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
-        n=getIntent().getIntExtra("count",0); slice=getIntent().getBooleanExtra("slice",false);
+        n=getIntent().getIntExtra("count",0); slice=false;
         if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
         players=new MediaPlayer[n]; views=new WallVideoView[n]; boxes=new FrameLayout[n];
         labels=new TextView[n]; 
-        LinearLayout page=new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
+        CompareOverlay page=overlay=new CompareOverlay(this,boxes,labels);
         page.setBackgroundColor(0xff000000);
         page.setOnApplyWindowInsetsListener((v,in)->{
             v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());return in;
@@ -63,12 +64,10 @@ public final class CompareActivity extends AppCompatActivity {
         status=button("准备中",null); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         play=button("播放",v->runWall(!playing));top.addView(play);
         top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
-        page.addView(top);
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
-        page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription(slice ? "各段相对进度" : "公共进度");
-        page.addView(bar,new LinearLayout.LayoutParams(-1,dp(48)));
+        page.attach(grid,top,bar,dp(48));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){seeking=true;}
             public void onStopTrackingTouch(SeekBar b){seeking=false;seekAll(b.getProgress());}
@@ -82,11 +81,13 @@ public final class CompareActivity extends AppCompatActivity {
                 WallLayoutEngine.Box q=plan.boxes[i];if(q==null)continue;
                 FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(q.width,q.height,Gravity.TOP|Gravity.LEFT);
                 lp.leftMargin=q.x;lp.topMargin=q.y;boxes[i].setLayoutParams(lp);
+                FrameLayout.LayoutParams tag=(FrameLayout.LayoutParams)labels[i].getLayoutParams();
+                tag.bottomMargin=Math.max(0,dp(48)-(b-t-q.y-q.height));
+                labels[i].setLayoutParams(tag);
             }
         });
         setContentView(page);select(0);
         for(WallVideoView view:views)view.setVideoURI(getIntent().getData());
-        Toast.makeText(this,"轻点选声音，双指缩放平移。底部进度条联动所有窗口",Toast.LENGTH_LONG).show();
     }
     private void add(int i){
         FrameLayout box=boxes[i]=new FrameLayout(this);
@@ -167,8 +168,8 @@ public final class CompareActivity extends AppCompatActivity {
         if(failed)return;
         focus=i;
         boolean mute=new Prefs(this).audioMode()==Prefs.AUDIO_MUTE;
+        overlay.select(i);
         for(int k=0;k<n;k++){
-            boxes[k].setForeground(k==focus?PlayerUi.frame(this,true):null);
             float level=k==focus&&!mute?1f:0f;
             if(players[k]!=null)try{players[k].setVolume(level,level);}catch(RuntimeException ignored){}
         }
@@ -201,7 +202,7 @@ public final class CompareActivity extends AppCompatActivity {
     }
     private void runWall(boolean on){
         if(!initialized||failed||on&&!foreground)return;
-        playing=on;play.setText(on?"暂停":"播放");ui.removeCallbacks(tick);
+        playing=on;overlay.playback(playing);play.setText(on?"暂停":"播放");ui.removeCallbacks(tick);
         for(int i=0;i<n;i++){
             MediaPlayer p=players[i];if(p==null||busy[i])continue;
             try{
@@ -251,7 +252,7 @@ public final class CompareActivity extends AppCompatActivity {
     }};
     private void fail(String reason){
         if(failed)return;
-        failed=true;playing=false;ui.removeCallbacks(tick);status.setText(reason);play.setEnabled(false);bar.setEnabled(false);
+        failed=true;playing=false;overlay.playback(false);ui.removeCallbacks(tick);status.setText(reason);play.setEnabled(false);bar.setEnabled(false);
         for(WallVideoView v:views)if(v!=null)v.stopPlayback();
         Toast.makeText(this,reason,Toast.LENGTH_LONG).show();
     }

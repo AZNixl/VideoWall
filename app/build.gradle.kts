@@ -14,8 +14,8 @@ android {
         applicationId = "com.aznixl.videowall"
         minSdk = 24
         targetSdk = 36
-        versionCode = 26
-        versionName = "4.0"
+        versionCode = 27
+        versionName = "4.1"
     }
 
     // 发布签名。
@@ -96,7 +96,7 @@ afterEvaluate {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.9.5")
     // Material 3（含 AppCompat 与明暗切换能力）。
-    // 这是本项目唯一的第三方依赖 —— 此前版本是零依赖，为了拿到
+    // 为了使用
     // Material 的组件样式、涟漪反馈与 DayNight 主题才引入。
     implementation("com.google.android.material:material:1.14.0")
 

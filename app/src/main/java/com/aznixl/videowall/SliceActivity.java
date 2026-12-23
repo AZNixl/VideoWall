@@ -15,7 +15,7 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.util.StuckPlayerException;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** 单文件实验页，不写入常规视频墙的进度和会话。 */
+/** 同片多看，不写入常规视频墙的进度和会话。 */
 @androidx.media3.common.util.UnstableApi
 public final class SliceActivity extends AppCompatActivity {
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -106,6 +106,7 @@ public final class SliceActivity extends AppCompatActivity {
     }
     private boolean playing,seeking,foreground;
     private final boolean slice=true;
+    private CompareOverlay overlay;
     private FrameLayout grid;
     private FrameLayout[] boxes;
     private WallVideoView[] views;
@@ -134,7 +135,7 @@ public final class SliceActivity extends AppCompatActivity {
         for(int i=0;i<n;i++)slots[i]=new SliceRecovery();
         views=new WallVideoView[n]; boxes=new FrameLayout[n];
         labels=new TextView[n];
-        LinearLayout page=new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
+        CompareOverlay page=overlay=new CompareOverlay(this,boxes,labels);
         page.setBackgroundColor(0xff000000);
         page.setOnApplyWindowInsetsListener((v,in)->{
             v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());return in;
@@ -144,12 +145,10 @@ public final class SliceActivity extends AppCompatActivity {
         status=button("准备中",v->diagnostics(this)); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         play=button("播放",v->runWall(!playing));top.addView(play);
         top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
-        page.addView(top);
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
-        page.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription(slice ? "各段相对进度" : "公共进度");
-        page.addView(bar,new LinearLayout.LayoutParams(-1,dp(48)));
+        page.attach(grid,top,bar,dp(48));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){seeking=true;}
             public void onStopTrackingTouch(SeekBar b){seeking=false;seekAll(b.getProgress());}
@@ -163,6 +162,9 @@ public final class SliceActivity extends AppCompatActivity {
                 WallLayoutEngine.Box q=plan.boxes[i];if(q==null)continue;
                 FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(q.width,q.height,Gravity.TOP|Gravity.LEFT);
                 lp.leftMargin=q.x;lp.topMargin=q.y;boxes[i].setLayoutParams(lp);
+                FrameLayout.LayoutParams tag=(FrameLayout.LayoutParams)labels[i].getLayoutParams();
+                tag.bottomMargin=Math.max(0,dp(48)-(b-t-q.y-q.height));
+                labels[i].setLayoutParams(tag);
             }
         });
         setContentView(page);select(0);
@@ -182,7 +184,6 @@ public final class SliceActivity extends AppCompatActivity {
                 if(foreground)open();
             });
         },"slice-duration").start();
-        Toast.makeText(this,"轻点选声音，双指缩放平移。底部进度条联动所有窗口",Toast.LENGTH_LONG).show();
     }
     private void add(int i){
         FrameLayout box=boxes[i]=new FrameLayout(this);
@@ -356,13 +357,13 @@ public final class SliceActivity extends AppCompatActivity {
     }
     private void select(int i){
         focus=i;boolean mute=new Prefs(this).audioMode()==Prefs.AUDIO_MUTE;
+        overlay.select(i);
         for(int k=0;k<n;k++){
-            boxes[k].setForeground(k==i?PlayerUi.frame(this,true):null);
             audio(k,!mute&&i==k);
         }
     }
     private void runWall(boolean on){
-        playing=on&&foreground;
+        playing=on&&foreground;overlay.playback(playing);
         play.setText(playing?"暂停":"播放");
         for(int i=0;i<n;i++){
             slots[i].resetSample();

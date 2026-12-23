@@ -4,9 +4,15 @@
 
 在 Android 手机上同时观看、对比和筛选多个本地视频。每个窗口都可以独立换片、缩放、调节音量和设置播放策略。
 
-**[下载 v4.0 正式版 APK](https://github.com/AZNixl/VideoWall/releases/download/v4.0/VideoWall-v4.0-release.apk)** · [最新发布](https://github.com/AZNixl/VideoWall/releases/latest) · [更新记录](CHANGELOG.md) · [开发计划](ROADMAP.md)
+**[下载 v4.1 正式版 APK](https://github.com/AZNixl/VideoWall/releases/download/v4.1/VideoWall-v4.1-release.apk)** · [最新发布](https://github.com/AZNixl/VideoWall/releases/latest) · [更新记录](CHANGELOG.md) · [开发计划](ROADMAP.md)
 
 Android 7.0 及以上 · ARM64 / ARMv7 · 包名 `com.aznixl.videowall`
+
+## 同片多看
+
+媒体库只选一个本地视频，点击「同片多看」。**多区域**（3/4/5 路）同时看全景与多个局部；**时间切片**（2/4/6/9 路）把视频等分，各段独立循环。
+
+轻点窗口选择声音，双指缩放和平移，底部进度条联动所有窗口。播放时松手 3 秒后控件自动隐藏，轻触画面再次显示，暂停时保持显示。点击切片顶部状态可查看诊断。并发能力取决于视频格式及设备。
 
 ## 快速上手
 
@@ -15,7 +21,7 @@ Android 7.0 及以上 · ARM64 / ARMv7 · 包名 `com.aznixl.videowall`
 3. 多路播放时轻点画面选中窗口并显示控制条。点顶部布局键切换布局，**长按布局键**打开窗口管理。
 4. 退出播放后，点首页 **恢复上次视频墙** 可接着看。长按该入口可清除最近会话。
 
-> 一次最多选择 16 个视频，不代表所有手机都能同时解码 16 路。v4.0 仅播放本地视频，不支持云盘直连。
+> 一次最多选择 16 个视频，不代表所有手机都能同时解码 16 路。v4.1 仅播放本地视频，不支持云盘直连。
 
 ## 自动换片
 
@@ -133,7 +139,7 @@ CI 上让它签正式包，在仓库 Secrets 里加四个值：
 
 </details>
 
-### v4.0 正式版校验
+### v4.1 正式版校验
 
 - 签名证书 SHA-256：`fede0f7edfce94fe09625a77fad6fda8a754af6e670e5ac2b9a9e3b60460e1ba`
-- APK 文件 SHA-256：`d70a24095ae8584124bb6ae8247ad3129c626db86683143c6127156e3e562843`
+- APK 文件 SHA-256：见 [v4.1 发布说明](https://github.com/AZNixl/VideoWall/releases/tag/v4.1)。
