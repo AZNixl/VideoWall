@@ -1,4 +1,6 @@
-# VideoWall 视频墙
+# VideoWall — Android 多路视频播放器
+
+**Multi-Video Player for Android**
 
 在 Android 手机上同时观看、对比和筛选多个本地视频。每个窗口都可以独立换片、缩放、调节音量和设置播放策略。
 
