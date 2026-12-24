@@ -106,6 +106,10 @@ public final class SliceActivity extends AppCompatActivity {
     }
     private boolean playing,seeking,foreground;
     private SliceLayout layout;
+    private TextView fullButton;
+    private final androidx.activity.OnBackPressedCallback leaveFull = new androidx.activity.OnBackPressedCallback(false){
+        @Override public void handleOnBackPressed(){setFull(-1);}
+    };
     private int dragging=-1,hover=-1;
     private final String[] layouts={"自适应宫格","横向一字排开","顶部＋主屏＋右侧栏","顶部固定＋等分宫格"};
     private CompareOverlay overlay;
@@ -144,15 +148,23 @@ public final class SliceActivity extends AppCompatActivity {
             v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());return in;
         });
         LinearLayout top=new LinearLayout(this);
-        top.addView(button("返回",v->finish()));
+        getOnBackPressedDispatcher().addCallback(this,leaveFull);
+        top.addView(button("返回",v->{if(layout.full>=0)setFull(-1);else finish();}));
         status=button("准备中",v->diagnostics(this)); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         status.setSingleLine(true);status.setTextSize(14);
+        status.setPadding(0,0,0,0);
         top.addView(button("布局",v->layoutMenu()));
+        fullButton=button("全屏",v->setFull(layout.full<0?focus:-1));
+        top.addView(fullButton);
         play=button("播放",v->runWall(!playing));top.addView(play);
         top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription("各段相对进度");
+        for(int j=0;j<top.getChildCount();j++){
+            View control=top.getChildAt(j);
+            if(control!=status)control.setPadding(dp(7),0,dp(7),0);
+        }
         page.attach(grid,top,bar,dp(48));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){seeking=true;}
@@ -179,12 +191,34 @@ public final class SliceActivity extends AppCompatActivity {
             });
         },"slice-duration").start();
     }
+    private void setFull(int id){
+        if(layout.full==id||dragging>=0)return;
+        layout.full=id;
+        boolean full=id>=0;
+        if(full && focus!=id)select(id);
+        leaveFull.setEnabled(full);
+        fullButton.setText(full?"还原":"全屏");
+        androidx.core.view.WindowInsetsControllerCompat bars=
+            androidx.core.view.WindowCompat.getInsetsController(getWindow(),overlay);
+        if(full){
+            bars.setSystemBarsBehavior(androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+        }else{
+            bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars());
+            bars.setSystemBarsBehavior(androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+        }
+        arrange();
+    }
     private void arrange(){
         int w=grid.getWidth(),h=grid.getHeight();
         if(w<2||h<2)return;
         WallLayoutEngine.Box[] plan=layout.boxes(w,h);
         for(int i=0;i<n;i++){
             WallLayoutEngine.Box q=plan[i];
+            // Keep all TextureViews attached; off-screen slots receive no touch or accessibility focus.
+            boxes[i].setTranslationX(q==null?w+1f:0f);
+            boxes[i].setImportantForAccessibility(q==null?View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS:View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            if(q==null)continue;
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(q.width,q.height,Gravity.TOP|Gravity.LEFT);
             lp.leftMargin=q.x;lp.topMargin=q.y;
             boxes[i].setLayoutParams(lp);
@@ -212,7 +246,7 @@ public final class SliceActivity extends AppCompatActivity {
                             (dialog,index)->{views[id].setMode(index);dialog.dismiss();}).show();
                     return;
                 }else layout.reset();
-                arrange();
+                if(layout.full>=0)setFull(-1);else arrange();
             }).setNegativeButton("关闭",null).show();
     }
     private int hit(int source,MotionEvent event){
@@ -244,13 +278,17 @@ public final class SliceActivity extends AppCompatActivity {
         GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent e){return true;}
             @Override public void onLongPress(MotionEvent e){
-                if(!foreground||dragging>=0)return;
+                if(!foreground||dragging>=0||layout.full>=0)return;
                 dragging=hover=i;
                 box.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 box.setAlpha(0.65f);
                 Toast.makeText(SliceActivity.this,"松手置顶横排，拖到另一格交换",Toast.LENGTH_SHORT).show();
             }
-            public boolean onSingleTapUp(MotionEvent e){select(i);
+            @Override public boolean onDoubleTap(MotionEvent e){
+                if(foreground)setFull(layout.full<0?i:-1);
+                return true;
+            }
+            public boolean onSingleTapUp(MotionEvent e){if(focus!=i)select(i);
                 if(slots[i].broken && slots[i].due==0){
                     slots[i].manual(SystemClock.elapsedRealtime());
                     labels[i].setText((i+1)+" · 等待重试");
@@ -288,7 +326,7 @@ public final class SliceActivity extends AppCompatActivity {
         record("初始化，每路目标 "+budget/1024+" KiB");
         logEvent("Media3 1.9.5 · "+n+" 路 · 每路目标/补读水位 "+budget/1024+"/"+burstLimit/1024+" KiB");
         play.setEnabled(true);bar.setEnabled(true);
-        select(0);runWall(new Prefs(this).autoPlay());ui.post(bootstrap);ui.post(tick);
+        select(focus);runWall(new Prefs(this).autoPlay());ui.post(bootstrap);ui.post(tick);
     }
     private void logEvent(String event){
         if(log.size()==10)log.removeFirst();

@@ -4,6 +4,7 @@ package com.aznixl.videowall;
 final class SliceLayout {
     final int[] order;
     int mode;
+    int full=-1;
     SliceLayout(int count) { order=new int[count]; reset(); }
     void reset(){
         mode=WallLayoutEngine.GRID;
@@ -25,6 +26,7 @@ final class SliceLayout {
     }
     WallLayoutEngine.Box[] boxes(int w,int h){
         int n=order.length;
+        if(full>=0)return WallLayoutEngine.calculate(w,h,n,n,mode,true,full,order).boxes;
         if(n==2 && mode==WallLayoutEngine.TOP_GRID){
             int y=Math.min(Math.round(w*9f/16),h/2);
             WallLayoutEngine.Box[] result=new WallLayoutEngine.Box[2];
