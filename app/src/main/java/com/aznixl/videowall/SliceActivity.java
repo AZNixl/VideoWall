@@ -105,7 +105,9 @@ public final class SliceActivity extends AppCompatActivity {
                 .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,true).build());
     }
     private boolean playing,seeking,foreground;
-    private final boolean slice=true;
+    private SliceLayout layout;
+    private int dragging=-1,hover=-1;
+    private final String[] layouts={"自适应宫格","横向一字排开","顶部＋主屏＋右侧栏","顶部固定＋等分宫格"};
     private CompareOverlay overlay;
     private FrameLayout grid;
     private FrameLayout[] boxes;
@@ -131,6 +133,7 @@ public final class SliceActivity extends AppCompatActivity {
         super.onCreate(state);
         n=getIntent().getIntExtra("count",0);
         if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
+        layout=new SliceLayout(n);
         slots=new SliceRecovery[n];
         for(int i=0;i<n;i++)slots[i]=new SliceRecovery();
         views=new WallVideoView[n]; boxes=new FrameLayout[n];
@@ -143,11 +146,13 @@ public final class SliceActivity extends AppCompatActivity {
         LinearLayout top=new LinearLayout(this);
         top.addView(button("返回",v->finish()));
         status=button("准备中",v->diagnostics(this)); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        status.setSingleLine(true);status.setTextSize(14);
+        top.addView(button("布局",v->layoutMenu()));
         play=button("播放",v->runWall(!playing));top.addView(play);
         top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
-        bar.setContentDescription(slice ? "各段相对进度" : "公共进度");
+        bar.setContentDescription("各段相对进度");
         page.attach(grid,top,bar,dp(48));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){seeking=true;}
@@ -155,18 +160,7 @@ public final class SliceActivity extends AppCompatActivity {
             public void onProgressChanged(SeekBar b,int p,boolean user){if(user&&!seeking)seekAll(p);}
         });
         for(int i=0;i<n;i++) add(i);
-        grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-            WallLayoutEngine.Plan plan=WallLayoutEngine.calculate(r-l,b-t,n,n,
-                slice ? WallLayoutEngine.GRID : WallLayoutEngine.TOP_GRID,true,-1,null);
-            for(int i=0;i<n;i++){
-                WallLayoutEngine.Box q=plan.boxes[i];if(q==null)continue;
-                FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(q.width,q.height,Gravity.TOP|Gravity.LEFT);
-                lp.leftMargin=q.x;lp.topMargin=q.y;boxes[i].setLayoutParams(lp);
-                FrameLayout.LayoutParams tag=(FrameLayout.LayoutParams)labels[i].getLayoutParams();
-                tag.bottomMargin=Math.max(0,dp(48)-(b-t-q.y-q.height));
-                labels[i].setLayoutParams(tag);
-            }
-        });
+        grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->arrange());
         setContentView(page);select(0);
         play.setEnabled(false);
         new Thread(()->{
@@ -185,6 +179,59 @@ public final class SliceActivity extends AppCompatActivity {
             });
         },"slice-duration").start();
     }
+    private void arrange(){
+        int w=grid.getWidth(),h=grid.getHeight();
+        if(w<2||h<2)return;
+        WallLayoutEngine.Box[] plan=layout.boxes(w,h);
+        for(int i=0;i<n;i++){
+            WallLayoutEngine.Box q=plan[i];
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(q.width,q.height,Gravity.TOP|Gravity.LEFT);
+            lp.leftMargin=q.x;lp.topMargin=q.y;
+            boxes[i].setLayoutParams(lp);
+            FrameLayout.LayoutParams tag=(FrameLayout.LayoutParams)labels[i].getLayoutParams();
+            tag.bottomMargin=Math.max(0,Math.min(q.height-dp(26),dp(48)-(h-q.y-q.height)));
+            labels[i].setLayoutParams(tag);
+        }
+    }
+    private void layoutMenu(){
+        int id=focus;
+        String[] items={layouts[0],layouts[1],layouts[2],layouts[3],
+            "第 "+(id+1)+" 段移到顶部横置","第 "+(id+1)+" 段设为主屏","当前画面比例","恢复默认布局和顺序"};
+        int[] keys=n==2?new int[]{0,1,4,6,7}:new int[]{0,1,2,3,4,5,6,7};
+        String[] names=new String[keys.length];
+        for(int j=0;j<keys.length;j++)names[j]=(keys[j]==layout.mode?"✓  ":"")+items[keys[j]];
+        new MaterialAlertDialogBuilder(this).setTitle("播放布局 · 第 "+(id+1)+" 段")
+            .setItems(names,(d,j)->{
+                int key=keys[j];
+                if(key<4)layout.mode=key;
+                else if(key==4)layout.top(id);
+                else if(key==5)layout.primary(id);
+                else if(key==6){
+                    new MaterialAlertDialogBuilder(this).setTitle("第 "+(id+1)+" 段画面")
+                        .setSingleChoiceItems(new String[]{"完整显示","裁剪填满","拉伸铺满"},views[id].mode(),
+                            (dialog,index)->{views[id].setMode(index);dialog.dismiss();}).show();
+                    return;
+                }else layout.reset();
+                arrange();
+            }).setNegativeButton("关闭",null).show();
+    }
+    private int hit(int source,MotionEvent event){
+        float x=boxes[source].getLeft()+event.getX(),y=boxes[source].getTop()+event.getY();
+        for(int k=0;k<n;k++){
+            View v=boxes[k];
+            if(x>=v.getLeft()&&x<v.getRight()&&y>=v.getTop()&&y<v.getBottom())return k;
+        }
+        return -1;
+    }
+    private void endDrag(boolean commit){
+        if(dragging<0)return;
+        int from=dragging,to=hover;
+        dragging=hover=-1;
+        boxes[from].setAlpha(1f);
+        overlay.select(focus);
+        if(commit && to>=0 && from!=to){layout.swap(from,to);arrange();}
+        else if(commit && to==from){layout.top(from);arrange();}
+    }
     private void add(int i){
         FrameLayout box=boxes[i]=new FrameLayout(this);
         WallVideoView view=views[i]=new WallVideoView(this);
@@ -196,6 +243,13 @@ public final class SliceActivity extends AppCompatActivity {
         grid.addView(box,new FrameLayout.LayoutParams(1,1));
         GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent e){return true;}
+            @Override public void onLongPress(MotionEvent e){
+                if(!foreground||dragging>=0)return;
+                dragging=hover=i;
+                box.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                box.setAlpha(0.65f);
+                Toast.makeText(SliceActivity.this,"松手置顶横排，拖到另一格交换",Toast.LENGTH_SHORT).show();
+            }
             public boolean onSingleTapUp(MotionEvent e){select(i);
                 if(slots[i].broken && slots[i].due==0){
                     slots[i].manual(SystemClock.elapsedRealtime());
@@ -207,6 +261,16 @@ public final class SliceActivity extends AppCompatActivity {
             float x,y,span; boolean multi;
             public boolean onTouch(View v,MotionEvent e){
                 taps.onTouchEvent(e);
+                int action=e.getActionMasked();
+                if(dragging==i){
+                    if(action==MotionEvent.ACTION_CANCEL||e.getPointerCount()!=1)endDrag(false);
+                    else{
+                        hover=hit(i,e);
+                        if(action==MotionEvent.ACTION_UP)endDrag(true);
+                        else if(action==MotionEvent.ACTION_MOVE)overlay.select(hover);
+                        return true;
+                    }
+                }
                 if(e.getPointerCount()!=2){multi=false;return true;}
                 float u=(e.getX(0)+e.getX(1))/2, w=(e.getY(0)+e.getY(1))/2;
                 float dist=Math.max(dp(8),(float)Math.hypot(e.getX(1)-e.getX(0),e.getY(1)-e.getY(0)));
@@ -452,7 +516,7 @@ public final class SliceActivity extends AppCompatActivity {
                 p.isPlaying() && !fresh ? "等画面" : PlayerUi.time(cut(i)+pos));
             if(!text.contentEquals(labels[i].getText()))labels[i].setText(text);
         }
-        status.setText("M3 "+ready+"/"+n+" · "+memory());
+        status.setText("M3 "+ready+"/"+n);
         if(SystemClock.elapsedRealtime()-sampled>3000){
             sampled=SystemClock.elapsedRealtime();
             record("就绪 "+ready+"/"+n+" · 首帧 "+slow+"ms");
@@ -468,6 +532,7 @@ public final class SliceActivity extends AppCompatActivity {
         ui.removeCallbacks(tick);ui.post(tick);
     }
     @Override protected void onPause(){
+        endDrag(false);
         foreground=false;operation="暂停";seeking=false;
         ui.removeCallbacks(advance);ui.removeCallbacks(bootstrap);ui.removeCallbacks(tick);
         if(play!=null)runWall(false);
