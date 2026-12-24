@@ -102,7 +102,7 @@ public final class StoryboardActivity extends AppCompatActivity {
                 if(token!=epoch||!active)return;
                 if(frame!=null){images[index].setImageBitmap(frame);badges[index].setText(PlayerUi.time(pos));
                     ((View)images[index].getParent()).setOnClickListener(v->play(pos,duration));}
-                else badges[index].setText("无图 · "+PlayerUi.time(from));
+                else if(images[index].getDrawable()==null)badges[index].setText("无图 · "+PlayerUi.time(from));
                 int next=(index+1)%count;
                 if(next!=0||dynamic)ui.postDelayed(()->sample(token,next,next==0?(phase+1)%4:phase),next==0?500:15);
             });

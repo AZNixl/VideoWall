@@ -69,10 +69,12 @@ final class ClipShelf {
                 }
                 CheckBox check=(CheckBox)row.getChildAt(1);check.setText(names[i]);check.setChecked(checked[i]);
                 ImageView image=(ImageView)row.getChildAt(0);image.setImageDrawable(null);
-                Object tag=new Object();image.setTag(tag);
+                if(image.getTag() instanceof java.util.concurrent.atomic.AtomicBoolean)
+                    ((java.util.concurrent.atomic.AtomicBoolean)image.getTag()).set(false);
+                java.util.concurrent.atomic.AtomicBoolean tag=new java.util.concurrent.atomic.AtomicBoolean(true);image.setTag(tag);
                 JSONObject entry=entries.get(i);Uri src=Uri.parse(entry.optString("uri"));long at=entry.optLong("start");
                 if(!closed.get())pool.execute(()->{
-                    if(closed.get())return;
+                    if(closed.get()||!tag.get())return;
                     android.graphics.Bitmap thumb=thumbnails.frame(src,at,true);
                     a.runOnUiThread(()->{if(!closed.get()&&image.getTag()==tag)image.setImageBitmap(thumb);});
                 });
@@ -86,15 +88,15 @@ final class ClipShelf {
             .setPositiveButton("播放",null).setNegativeButton("关闭",null).setNeutralButton("移除",null).show();
         d.setOnDismissListener(dialog->{closed.set(true);pool.execute(thumbnails::close);pool.shutdown();});
         for(int key:new int[]{-1,-3})d.getButton(key).setOnClickListener(v->{
-            ArrayList<JSONObject> list=new ArrayList<>();for(int i=0;i<checked.length;i++)if(checked[i])list.add(entries.get(i));
-            int n=list.size();if(n==0){WallTools.hint(a,"请先选择片段");return;}
+            ArrayList<JSONObject> chosen=new ArrayList<>();for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(entries.get(i));
+            int n=chosen.size();if(n==0){WallTools.hint(a,"请先选择片段");return;}
             if(key==-3){new MaterialAlertDialogBuilder(a).setMessage("移除 "+n+" 条收藏？不会删除原视频。")
                 .setNegativeButton("取消",null).setPositiveButton("移除",(dlg,j)->{
-                    SharedPreferences.Editor ed=store(a).edit();for(JSONObject o:list)ed.remove(o.optString("id"));ed.apply();d.dismiss();show(a);
+                    SharedPreferences.Editor ed=store(a).edit();for(JSONObject o:chosen)ed.remove(o.optString("id"));ed.apply();d.dismiss();show(a);
                 }).show();return;}
             if(n>9){WallTools.hint(a,"同时最多播放 9 段");return;}
             String[] u=new String[n];long[] x=new long[n],y=new long[n];
-            for(int i=0;i<n;i++){JSONObject o=list.get(i);u[i]=o.optString("uri");x[i]=o.optLong("start");y[i]=o.optLong("end");}
+            for(int i=0;i<n;i++){JSONObject o=chosen.get(i);u[i]=o.optString("uri");x[i]=o.optLong("start");y[i]=o.optLong("end");}
             try{ClipPlan plan=new ClipPlan(u,x,y,0);d.dismiss();WallTools.play(a,plan);}
             catch(IllegalArgumentException ex){WallTools.hint(a,ex.getMessage());}
         });
