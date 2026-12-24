@@ -189,6 +189,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView breadcrumb;
     private LinearLayout slotsBar;
     private TextView startButton, compare;
+    private Mosaic customWall;
     /** 顶栏的主题切换键（图标表示当前是亮色还是暗色）。 */
     private ImageView themeButton;
     /** 顶栏的文件夹排布切换键（图标）。 */
@@ -315,6 +316,8 @@ public class MainActivity extends AppCompatActivity {
         MediaPlayer boostOwner;
         MediaPlayer pendingSpeedOwner;
         float previousSpeed = 1f;
+        float wallRate = 1f;
+        boolean speedDirty;
         MediaPlayer mp;
         SeekBar sb;
         TextView placeholder;
@@ -1615,7 +1618,8 @@ public class MainActivity extends AppCompatActivity {
         compare.setBackground(WallUi.ripple(this, CHIP, 12, ACCENT));
         compare.setVisibility(View.GONE);
         compare.setOnClickListener(v -> {
-            if (picked.size()==1) CompareActivity.choose(this,picked.get(0).uri());
+            if (picked.size()==1) CompareActivity.choose(this,picked.get(0));
+            else if(picked.isEmpty()) ClipShelf.show(this);
         });
         pickBottomBar.addView(compare);
         startButton = new TextView(this);
@@ -1683,7 +1687,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         boolean ready = count > 0;
-        compare.setVisibility(count==1 ? View.VISIBLE : View.GONE);
+        compare.setVisibility(count<=1 ? View.VISIBLE : View.GONE);
+        compare.setText(count==0 ? "片段收藏" : "同片多看 · 时间切片 / 缩略图 / 收藏");
         startButton.setEnabled(ready);
         startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
                 WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));
@@ -2437,10 +2442,25 @@ public class MainActivity extends AppCompatActivity {
         layoutButton = pillIconFlat(R.drawable.ic_view_grid, v -> {
             // 放大态下排布被那一格占着，先退出放大，否则改了排布看不出任何变化
             if (zoomed >= 0) restoreFromZoom();
-            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格"};
+            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格", "自由分区与模板", "全部窗口倍速", "当前窗口倍速", "收藏当前时间片段"};
             new MaterialAlertDialogBuilder(this)
                     .setTitle("播放布局")
-                    .setSingleChoiceItems(names, prefs.layoutMode(), (dialog, which) -> {
+                    .setSingleChoiceItems(names, customWall==null?prefs.layoutMode():4, (dialog, which) -> {
+                        if(which>=4){
+                            dialog.dismiss();
+                            if(!playing||assignedCount==0)return;
+                            Cell selected=cells[focused];
+                            if(which==4){
+                                int count=assignedCount;
+                                MosaicEditor.show(this,count,customWall,m->{
+                                    if(!playing||assignedCount!=count)return;
+                                    customWall=m;applyLayoutMode(true);showControls();
+                                });
+                            }else if(which==7)saveClip(selected);
+                            else chooseRate(selected,which==5);
+                            return;
+                        }
+                        customWall=null;
                         prefs.setLayoutMode(which);
                         applyLayoutMode(true);
                         showControls();
@@ -4785,6 +4805,7 @@ public class MainActivity extends AppCompatActivity {
     // ------------------------------------------------------------ 排布模式
 
     private boolean usesTopOrder(int mode) {
+        if(customWall!=null)return false;
         return assignedCount >= 3 && (mode == Prefs.LAYOUT_COMPOSITE
                 || WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen()));
     }
@@ -4972,7 +4993,7 @@ public class MainActivity extends AppCompatActivity {
         int height = grid.getHeight();
         if (width <= 0 || height <= 0) return;
         int mode = prefs.layoutMode();
-        String sig = mode + "/" + assignedCount + "/" + width + "/" + height
+        String sig = (customWall==null?"std":customWall.pack())+"/"+mode + "/" + assignedCount + "/" + width + "/" + height
                 + "/" + prefs.fillScreen() + "/" + zoomed
                 + "/" + java.util.Arrays.toString(displayOrder)
                 + "/" + java.util.Arrays.toString(flatOrder);
@@ -4983,15 +5004,20 @@ public class MainActivity extends AppCompatActivity {
         if (!sig.equals(appliedLayoutSig)) cancelPlayerGestures();
         appliedLayoutSig = sig;
         int[] order = usesTopOrder(mode) ? displayOrder : flatOrder;
-        if (WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen())) {
+        if (customWall==null && WallLayoutEngine.hasTopGrid(assignedCount, mode, prefs.fillScreen())) {
             order = displayOrder.clone();
             order[0] = displayOrder[1];
             order[1] = displayOrder[0];
         }
-        WallLayoutEngine.Plan plan = WallLayoutEngine.calculate(
-                width, height, cells.length, assignedCount, mode,
-                prefs.fillScreen(), zoomed, order);
-        dividers.adjust(plan, width, height, assignedCount, mode, prefs.fillScreen(), zoomed);
+        WallLayoutEngine.Plan plan;
+        if(customWall!=null && zoomed<0){
+            plan=customWall.plan(width,height,cells.length,flatOrder);
+            dividers.clearLayout();
+        }else{
+            plan=WallLayoutEngine.calculate(width,height,cells.length,assignedCount,mode,
+                    prefs.fillScreen(),zoomed,order);
+            dividers.adjust(plan,width,height,assignedCount,mode,prefs.fillScreen(),zoomed);
+        }
         appliedCols = plan.columns;
         appliedRows = plan.rows;
         for (int i = 0; i < cells.length; i++) {
@@ -5161,6 +5187,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < cells.length; i++) selectedAudioTrack[i] = -1;
         resetWindowBrightness();
 
+        customWall=null;
         assignedCount = n;
         focused = 0;
         if (saved!=null) {
@@ -5785,6 +5812,8 @@ public class MainActivity extends AppCompatActivity {
         actions.add(owner.shuffleLocked ? "解除换片锁定" : "锁定窗口（暂停自动换片）");
         actions.add("画面比例与缩放");
         actions.add("播放策略 · " + owner.policy.label(prefs));
+        actions.add("播放倍速 · "+owner.wallRate+"×");
+        actions.add("收藏时间片段");
         if (assignedCount > 1) actions.add("关闭窗口（不删除文件）");
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · " + owner.name)
@@ -5824,7 +5853,9 @@ public class MainActivity extends AppCompatActivity {
                                 showWindowManager();
                             });
                             break;
-                        case 7:
+                        case 7: chooseRate(owner,false);break;
+                        case 8: saveClip(owner);break;
+                        case 9:
                             removePlayingWindow(owner);
                             showWindowManager();
                             break;
@@ -6017,6 +6048,7 @@ public class MainActivity extends AppCompatActivity {
         cells = next;
         selectedAudioTrack = tracks;
         wasPlayingBeforeZoom = new boolean[capacity];
+        if(count!=assignedCount)customWall=null;
         assignedCount = count;
         zoomed = -1;
         focused = Math.max(0, keep.indexOf(previousFocus));
@@ -6133,6 +6165,7 @@ public class MainActivity extends AppCompatActivity {
         manualTopOrder = false;
         selectedAudioTrack = new int[0];
         wasPlayingBeforeZoom = new boolean[0];
+        customWall=null;
         assignedCount = 0;
         appliedLayoutSig = "";
         applyKeepScreenOn();
@@ -6177,6 +6210,7 @@ public class MainActivity extends AppCompatActivity {
             if (c.gestures != null) c.gestures.cancel();
             if (c.pendingSpeedOwner != mp) c.pendingSpeedOwner = null;
             c.mp = mp;
+            c.speedDirty=c.wallRate!=1f;
             c.sb.setMax(Math.max(1, mpDuration(c)));
             mpSetLooping(c, c.policy.effective(prefs) == WallPolicy.LOOP);
 
@@ -6294,6 +6328,30 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void saveClip(Cell owner){
+        if(!liveOwner(owner)||owner.current==null||owner.mp==null){toast("请等待窗口准备完成");return;}
+        long length=mpDuration(owner),now=mpPosition(owner);
+        ClipShelf.save(this,owner.current.uri(),owner.name,0,length,now);
+    }
+    private void chooseRate(Cell owner,boolean all){
+        if(!liveOwner(owner))return;
+        WallTools.speed(this,all,owner.wallRate,speed->{
+            if(!playing||(!all&&!liveOwner(owner)))return;
+            for(int i=0;i<assignedCount;i++){
+                Cell c=cells[i];if(c==null||(!all&&c!=owner))continue;
+                c.wallRate=speed;c.speedDirty=true;
+                if(c.boostOwner!=null||c.pendingSpeedOwner!=null)c.previousSpeed=speed;
+                if(mpIsPlaying(c))applyRate(c);
+            }
+        });
+    }
+    // Setting nonzero PlaybackParams on a paused MediaPlayer may start it. Defer until mpStart.
+    private void applyRate(Cell c){
+        if(!c.speedDirty||c.mp==null||c.stale||c.boostOwner!=null||c.pendingSpeedOwner!=null)return;
+        try{c.mp.setPlaybackParams(c.mp.getPlaybackParams().setSpeed(c.wallRate));}
+        catch(RuntimeException ex){c.wallRate=1f;flashHud("第 "+(c.slot+1)+" 路不支持此倍速");}
+        c.speedDirty=false;
+    }
     private void mpStart(Cell c) {
         if (!playing || !playbackForeground || c == null || c.mp == null || c.stale) return;
         try {
@@ -6301,6 +6359,7 @@ public class MainActivity extends AppCompatActivity {
             c.policy.last = 0;
             c.mp.start();
             if (c.pendingSpeedOwner == c.mp) restorePendingSpeed(c);
+            applyRate(c);
         } catch (Throwable ignored) {
         }
     }

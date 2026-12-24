@@ -46,6 +46,7 @@
             android:label="@string/settings_title"
             android:theme="@style/Theme.VideoWall" />
         <activity android:name=".CompareActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
+        <activity android:name=".StoryboardActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
         <activity android:name=".SliceActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode" />
     </application>
 </manifest>

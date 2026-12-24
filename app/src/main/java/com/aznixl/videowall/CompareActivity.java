@@ -11,10 +11,24 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 /** 同片多看，不写入常规视频墙的进度和会话。 */
 public final class CompareActivity extends AppCompatActivity {
-    static void choose(MainActivity ctx, Uri uri) {
+    static void choose(MainActivity ctx, MediaItem item) {
+        Uri uri=item.uri();
         new MaterialAlertDialogBuilder(ctx).setTitle("同片多看")
-            .setItems(new String[]{"多区域 · 全景＋局部","时间切片","切片诊断"},(d,mode)->{
-                if(mode==2){SliceActivity.diagnostics(ctx);return;}
+            .setItems(new String[]{"多区域 · 全景＋局部","时间切片 · 全片等分","指定范围等分","固定时间间隔","动态缩略图墙","片段收藏","切片诊断"},(d,mode)->{
+                if(mode==6){SliceActivity.diagnostics(ctx);return;}
+                if(mode==5){ClipShelf.show(ctx);return;}
+                if(mode==4){ctx.startActivity(new Intent(ctx,StoryboardActivity.class).setData(uri));return;}
+                if(mode==2||mode==3){
+                    if(item.durationMs>0)WallTools.range(ctx,uri,item.durationMs,0,item.durationMs,mode==3);
+                    else new Thread(()->{
+                        FrameReader reader=new FrameReader(ctx);long ms=reader.duration(uri);reader.close();
+                        ctx.runOnUiThread(()->{
+                            if(ctx.isFinishing()||ctx.isDestroyed())return;
+                            if(ms<=0)WallTools.hint(ctx,"无法读取时长");else WallTools.range(ctx,uri,ms,0,ms,mode==3);
+                        });
+                    },"clip-duration").start();
+                    return;
+                }
                 int[] sizes=mode==0 ? new int[]{3,4,5} : new int[]{2,4,6,9};
                 String[] names=new String[sizes.length];
                 for(int i=0;i<sizes.length;i++) names[i]=sizes[i]+" 路";

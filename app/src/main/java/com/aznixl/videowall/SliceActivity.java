@@ -21,6 +21,65 @@ public final class SliceActivity extends AppCompatActivity {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private int n,focus;
     private long duration;
+    private ClipPlan clips;
+    private final boolean[] locked=new boolean[9],frozen=new boolean[9];
+    private final float[] rate=new float[9];
+    private long checkSync,realignAfter;
+    private int syncCursor;
+    private boolean holdingStart;
+    private long startDeadline;
+    private void releaseStart(long now,int ready){
+        if(!holdingStart||initialized<n)return;
+        if(ready<n&&startDeadline==0)startDeadline=now+2500;
+        if(ready<n&&now<startDeadline)return;
+        holdingStart=false;
+        for(int i=0;i<n;i++)if(engines[i]!=null&&!slots[i].broken)
+            engines[i].setPlayWhenReady(playing&&!frozen[i]);
+    }
+    private void tools(){
+        if(!opened){WallTools.hint(this,"正在准备视频");return;}
+        int id=focus;
+        String[] actions={locked[id]?"解除进度锁定":"锁定进度 · 不跟随公共拖动",
+            frozen[id]?"解除冻结":"冻结当前画面 · 保持位置", "当前倍速 · "+rate[id]+"×","全部窗口倍速",
+            "收藏时间片段","复位全部画面缩放","切片诊断"};
+        new MaterialAlertDialogBuilder(this).setTitle("第 "+(id+1)+" 段 · "+PlayerUi.time(cut(id))+" – "+PlayerUi.time(clips.end[id]))
+            .setItems(actions,(d,k)->{
+                if(k==0){locked[id]=!locked[id];WallTools.hint(this,locked[id]?"已锁定，继续独立播放":"已解除锁定");}
+                if(k==1){frozen[id]=!frozen[id];slots[id].resetSample();
+                    if(engines[id]!=null&&!slots[id].broken)engines[id].setPlayWhenReady(playing&&!frozen[id]&&!holdingStart);}
+                if(k==2||k==3)WallTools.speed(this,k==3,rate[id],speed->{
+                    for(int j=0;j<n;j++)if(j==id||k==3){rate[j]=speed;
+                        if(engines[j]!=null&&!slots[j].broken)engines[j].setPlaybackSpeed(speed);}
+                });
+                if(k==4){long pos=engines[id]==null?slots[id].target:engines[id].getCurrentPosition();
+                    ClipShelf.save(this,android.net.Uri.parse(clips.sources[id]),"片段 "+(id+1)+" · "+PlayerUi.time(cut(id)),cut(id),clips.end[id],cut(id)+pos);}
+                if(k==5)for(WallVideoView view:views)view.setMode(0);
+                if(k==6)diagnostics(this);
+            }).setNegativeButton("关闭",null).show();
+    }
+    private int leader(){
+        for(int j=0;j<n;j++){int k=(focus+j)%n;if(!locked[k]&&!frozen[k]&&!slots[k].broken)return k;}
+        return -1;
+    }
+    // Fixed-offset windows have equal duration. Correct large drift one lane at a time,
+    // never competing with a gesture, rebuild, heterogeneous speed or a locked window.
+    private void align(long now){
+        if(clips.step<=0||!playing||locating()||initialized<n||now<checkSync||now<nextRepair||now<realignAfter)return;
+        checkSync=now+1200;
+        int anchor=leader();if(anchor<0)return;
+        ExoPlayer ref=engines[anchor];if(ref==null||!ref.isPlaying())return;
+        long len=length(anchor),pos=ref.getCurrentPosition();
+        if(len<4000||pos<600||pos>len-1200)return;
+        for(int k=0;k<n;k++){
+            int i=(syncCursor+k)%n;ExoPlayer p=engines[i];
+            if(i==anchor||locked[i]||frozen[i]||rate[i]!=rate[anchor]||slots[i].broken||p==null||!p.isPlaying())continue;
+            long diff=Math.abs(pos-p.getCurrentPosition());
+            if(Math.min(diff,len-diff)<950||now-lastCorrection[i]<18000)continue;
+            lastCorrection[i]=now;syncCursor=(i+1)%n;checkSync=now+1800;
+            try{p.seekTo(pos);}catch(RuntimeException ex){fail(i,"校时失败",true,true,ex);}return;
+        }
+    }
+    private final long[] lastCorrection=new long[9];
     private int budget, burstLimit, generation;
     private volatile boolean opened;
     private static final int MB=1024*1024;
@@ -136,7 +195,8 @@ public final class SliceActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         n=getIntent().getIntExtra("count",0);
-        if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
+        if(n<1 || n>9 || getIntent().getData()==null){finish();return;}
+        java.util.Arrays.fill(rate,1f);
         layout=new SliceLayout(n);
         slots=new SliceRecovery[n];
         for(int i=0;i<n;i++)slots[i]=new SliceRecovery();
@@ -157,7 +217,7 @@ public final class SliceActivity extends AppCompatActivity {
         fullButton=button("全屏",v->setFull(layout.full<0?focus:-1));
         top.addView(fullButton);
         play=button("播放",v->runWall(!playing));top.addView(play);
-        top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
+        top.addView(button("工具",v->tools()));
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription("各段相对进度");
@@ -175,6 +235,15 @@ public final class SliceActivity extends AppCompatActivity {
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->arrange());
         setContentView(page);select(0);
         play.setEnabled(false);
+        if(getIntent().hasExtra("sources")){
+            try{
+                clips=new ClipPlan(getIntent().getStringArrayExtra("sources"),getIntent().getLongArrayExtra("starts"),
+                    getIntent().getLongArrayExtra("ends"),getIntent().getLongExtra("step",0));
+                if(clips.sources.length!=n){finish();return;}
+                duration=clips.end[n-1];
+            }catch(IllegalArgumentException bad){finish();}
+            return;
+        }
         new Thread(()->{
             long ms=0;
             android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever();
@@ -186,6 +255,7 @@ public final class SliceActivity extends AppCompatActivity {
             ui.post(()->{
                 if(isDestroyed()||isFinishing())return;
                 if(result<1000L*n){status.setText("时长不足或不可读");return;}
+                clips=ClipPlan.split(getIntent().getData().toString(),result,0,result,n,0);
                 duration=result;
                 if(foreground)open();
             });
@@ -230,14 +300,15 @@ public final class SliceActivity extends AppCompatActivity {
     private void layoutMenu(){
         int id=focus;
         String[] items={layouts[0],layouts[1],layouts[2],layouts[3],
-            "第 "+(id+1)+" 段移到顶部横置","第 "+(id+1)+" 段设为主屏","当前画面比例","恢复默认布局和顺序"};
-        int[] keys=n==2?new int[]{0,1,4,6,7}:new int[]{0,1,2,3,4,5,6,7};
+            "第 "+(id+1)+" 段移到顶部横置","第 "+(id+1)+" 段设为主屏","当前画面比例","恢复默认布局和顺序","自由分区与模板"};
+        int[] keys=n==1?new int[]{6,7}:n==2?new int[]{0,1,4,6,8,7}:new int[]{0,1,2,3,4,5,6,8,7};
         String[] names=new String[keys.length];
-        for(int j=0;j<keys.length;j++)names[j]=(keys[j]==layout.mode?"✓  ":"")+items[keys[j]];
+        for(int j=0;j<keys.length;j++)names[j]=(keys[j]==(layout.custom==null?layout.mode:8)?"✓  ":"")+items[keys[j]];
         new MaterialAlertDialogBuilder(this).setTitle("播放布局 · 第 "+(id+1)+" 段")
             .setItems(names,(d,j)->{
                 int key=keys[j];
-                if(key<4)layout.mode=key;
+                if(key==8){MosaicEditor.show(this,n,layout.custom,m->{layout.custom=m;if(layout.full>=0)setFull(-1);else arrange();});return;}
+                if(key<4){layout.custom=null;layout.mode=key;}
                 else if(key==4)layout.top(id);
                 else if(key==5)layout.primary(id);
                 else if(key==6){
@@ -278,7 +349,7 @@ public final class SliceActivity extends AppCompatActivity {
         GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent e){return true;}
             @Override public void onLongPress(MotionEvent e){
-                if(!foreground||dragging>=0||layout.full>=0)return;
+                if(n<2||!foreground||dragging>=0||layout.full>=0)return;
                 dragging=hover=i;
                 box.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 box.setAlpha(0.65f);
@@ -317,7 +388,7 @@ public final class SliceActivity extends AppCompatActivity {
             }
         });
     }
-    private long cut(int i){return duration*i/n;}
+    private long cut(int i){return clips.start[i];}
     private void open(){
         if(opened)return;
         heartbeat=SystemClock.uptimeMillis();opened=true;
@@ -326,6 +397,7 @@ public final class SliceActivity extends AppCompatActivity {
         record("初始化，每路目标 "+budget/1024+" KiB");
         logEvent("Media3 1.9.5 · "+n+" 路 · 每路目标/补读水位 "+budget/1024+"/"+burstLimit/1024+" KiB");
         play.setEnabled(true);bar.setEnabled(true);
+        holdingStart=clips.step>0;
         select(focus);runWall(new Prefs(this).autoPlay());ui.post(bootstrap);ui.post(tick);
     }
     private void logEvent(String event){
@@ -344,7 +416,7 @@ public final class SliceActivity extends AppCompatActivity {
         prepare(initialized++);
         if(initialized<n)ui.postDelayed(this,180);
     }};
-    private long length(int i){return cut(i+1)-cut(i);}
+    private long length(int i){return clips.end[i]-clips.start[i];}
     private boolean locating(){return seeking || (generation>0 && nextSlot<n);}
     private void fail(int i,String reason,boolean retryable,boolean stall,Throwable cause){
         SliceRecovery r=slots[i];
@@ -402,7 +474,7 @@ public final class SliceActivity extends AppCompatActivity {
             p.seekTo(target);
         }catch(RuntimeException ex){
             fail(i,"补定位失败",true,true,ex);
-        }finally{p.setSeekParameters(SeekParameters.CLOSEST_SYNC);}
+        }finally{p.setSeekParameters(clips.step>0?SeekParameters.EXACT:SeekParameters.CLOSEST_SYNC);}
     }
     private void prepare(int i){
         operation="初始化第"+(i+1)+"路";
@@ -416,7 +488,8 @@ public final class SliceActivity extends AppCompatActivity {
             audio(i,focus==i && new Prefs(this).audioMode()!=Prefs.AUDIO_MUTE);
             p.setVideoTextureView(views[i]);
             p.setRepeatMode(Player.REPEAT_MODE_ONE);
-            p.setSeekParameters(SeekParameters.CLOSEST_SYNC);
+            p.setPlaybackSpeed(rate[i]);
+            p.setSeekParameters(clips.step>0?SeekParameters.EXACT:SeekParameters.CLOSEST_SYNC);
             // Media3 installs its own TextureView listener. Do not use WallVideoView.frameTime here.
             p.setVideoFrameMetadataListener((pts,release,format,mediaFormat)->pulse.set(SystemClock.elapsedRealtime()));
             p.addListener(new Player.Listener(){
@@ -450,11 +523,11 @@ public final class SliceActivity extends AppCompatActivity {
             });
             androidx.media3.common.MediaItem.ClippingConfiguration clip=
                 new androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(cut(i)).setEndPositionMs(cut(i+1)).build();
-            p.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(getIntent().getData())
+                    .setStartPositionMs(cut(i)).setEndPositionMs(clips.end[i]).build();
+            p.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(android.net.Uri.parse(clips.sources[i]))
                 .setClippingConfiguration(clip).build(),r.target);
             p.prepare();
-            if(!r.broken)p.setPlayWhenReady(playing);
+            if(!r.broken)p.setPlayWhenReady(playing&&!frozen[i] && !holdingStart);
         }catch(RuntimeException ex){fail(i,"初始化失败",true,false,ex);}
     }
     private void select(int i){
@@ -469,7 +542,7 @@ public final class SliceActivity extends AppCompatActivity {
         play.setText(playing?"暂停":"播放");
         for(int i=0;i<n;i++){
             slots[i].resetSample();
-            if(engines[i]!=null&&!slots[i].broken)engines[i].setPlayWhenReady(playing);
+            if(engines[i]!=null&&!slots[i].broken)engines[i].setPlayWhenReady(playing&&!frozen[i]&&!holdingStart);
         }
     }
     private int lastValue;
@@ -489,15 +562,24 @@ public final class SliceActivity extends AppCompatActivity {
     }};
     private void seekAll(int value){
         if(!foreground||!opened)return;
-        generation++;lastValue=value;nextSlot=0;baseSlot=focus;
+        int lead=leader();
+        if(lead<0){for(int j=0;j<n;j++)if(!locked[j]&&!frozen[j]){lead=j;break;}}
+        if(lead<0){WallTools.hint(this,"全部进度已锁定或冻结");return;}
+        realignAfter=SystemClock.elapsedRealtime()+5000;
+        generation++;lastValue=value;nextSlot=0;baseSlot=lead;
         ui.removeCallbacks(advance);
         record("拖动定位 "+value/100+"%");
         ui.postDelayed(advance,100);
     }
     private void seekOne(int i,int value){
+        if(locked[i]||frozen[i])return;
         SliceRecovery r=slots[i];
         long clock=SystemClock.elapsedRealtime();
-        r.userSeek(SliceRecovery.relative(length(i),value),clock);
+        long target=SliceRecovery.relative(length(i),value);
+        if(clips.step>0 && playing && !holdingStart && baseSlot!=i && !locked[baseSlot]&&!frozen[baseSlot]
+                && !slots[baseSlot].broken && engines[baseSlot]!=null && engines[baseSlot].isPlaying())
+            target=SliceRecovery.clamp(length(i),engines[baseSlot].getCurrentPosition());
+        r.userSeek(target,clock);
         if(r.broken){
             if(r.due!=0)labels[i].setText((i+1)+" · 等待重试");
             return;
@@ -529,6 +611,7 @@ public final class SliceActivity extends AppCompatActivity {
         operation="刷新状态";
         repair(SystemClock.elapsedRealtime());
         long clock=SystemClock.elapsedRealtime();
+        int lead=leader();if(lead<0)lead=focus;
         int ready=0;long slow=0;
         for(int i=0;i<n;i++){
             ExoPlayer p=engines[i];SliceRecovery r=slots[i];
@@ -537,7 +620,7 @@ public final class SliceActivity extends AppCompatActivity {
             long pos=p.getCurrentPosition();
             long frame=lastFrame[i].get();
             boolean fresh=frame!=0 && clock-frame<1800;
-            if(playing&&!locating()&&state==Player.STATE_BUFFERING){
+            if(playing&&!holdingStart&&!frozen[i]&&!locating()&&state==Player.STATE_BUFFERING){
                 boolean empty=!p.isLoading() && p.getTotalBufferedDuration()<500;
                 if(r.stalled(clock,p.getBufferedPosition(),empty)){
                     stalled(i,p,clock);
@@ -547,13 +630,15 @@ public final class SliceActivity extends AppCompatActivity {
                 if(r.healthy(clock,pos,fresh))logEvent((i+1)+"路 稳定播放 5 秒，重试计数复位");
             }else r.resetSample();
             if(state==Player.STATE_READY)ready++;
-            if(i==focus&&!locating()&&state==Player.STATE_READY)
-                bar.setProgress((int)(pos*10000/(cut(i+1)-cut(i))));
+            if(i==lead&&!locating()&&state==Player.STATE_READY)
+                bar.setProgress((int)(pos*10000/length(i)));
             slow=Math.max(slow,first[i]);
-            String text=(i+1)+" · "+(state==Player.STATE_BUFFERING?(r.attempts>0?"恢复中 "+r.attempts:"缓冲中"):
+            String text=(i+1)+(locked[i]?" 锁":"")+(rate[i]!=1f?" "+rate[i]+"×":"")+" · "+(frozen[i]?"冻结":state==Player.STATE_BUFFERING?(r.attempts>0?"恢复中 "+r.attempts:"缓冲中"):
                 p.isPlaying() && !fresh ? "等画面" : PlayerUi.time(cut(i)+pos));
             if(!text.contentEquals(labels[i].getText()))labels[i].setText(text);
         }
+        releaseStart(clock,ready);
+        align(clock);
         status.setText("M3 "+ready+"/"+n);
         if(SystemClock.elapsedRealtime()-sampled>3000){
             sampled=SystemClock.elapsedRealtime();
