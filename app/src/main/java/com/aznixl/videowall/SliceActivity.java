@@ -97,9 +97,43 @@ public final class SliceActivity extends AppCompatActivity {
             });
         },"ReadExit").start();
     }
-    private void audio(int i,boolean on){
+    private int sound=Prefs.AUDIO_FOCUS;
+    private TextView soundButton;
+    private final String[] soundNames={"全部出声","单路独听","全部静音"};
+    private void chooseSound(){
+        new MaterialAlertDialogBuilder(this).setTitle("时间切片 · 声音")
+            .setSingleChoiceItems(soundNames,sound,(dialog,index)->{
+                dialog.dismiss();
+                if(index==sound)return;
+                sound=index;
+                getSharedPreferences("slice_audio",0).edit().putInt("mode",sound).apply();
+                refreshSound();
+            }).setNegativeButton("取消",null).show();
+    }
+    private int soundSlot;
+    private final Runnable configureSound=new Runnable(){public void run(){
+        if(!foreground||isFinishing()||soundSlot>=n)return;
+        int i=(focus+soundSlot++)%n;
+        audio(i);
+        if(soundSlot<n)ui.postDelayed(this,150);
+    }};
+    private void refreshSound(){
+        soundButton.setText(sound==Prefs.AUDIO_ALL?"全声":sound==Prefs.AUDIO_MUTE?"静音":"独听");
+        soundButton.setContentDescription("切片音频："+soundNames[sound]);
+        ui.removeCallbacks(configureSound);
+        // Silence deselected streams immediately; stagger decoder transitions separately.
+        for(int k=0;k<n;k++)if(engines[k]!=null&&!slots[k].broken)engines[k].setVolume(gain(k));
+        soundSlot=0;
+        if(foreground)ui.post(configureSound);
+    }
+    private float gain(int i){
+        if(sound==Prefs.AUDIO_ALL)return (float)(1.0/Math.sqrt(n));
+        return sound==Prefs.AUDIO_FOCUS&&focus==i?1f:0f;
+    }
+    private void audio(int i){
+        boolean on=gain(i)>0;
         ExoPlayer p=engines[i];if(p==null||slots[i].broken)return;
-        p.setVolume(on?1f:0f);
+        p.setVolume(gain(i));
         p.setTrackSelectionParameters(p.getTrackSelectionParameters().buildUpon()
                 .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO,!on)
                 .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT,true).build());
@@ -153,6 +187,10 @@ public final class SliceActivity extends AppCompatActivity {
         status=button("准备中",v->diagnostics(this)); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         status.setSingleLine(true);status.setTextSize(14);
         status.setPadding(0,0,0,0);
+        int initial=new Prefs(this).audioMode()==Prefs.AUDIO_MUTE?Prefs.AUDIO_MUTE:Prefs.AUDIO_FOCUS;
+        sound=getSharedPreferences("slice_audio",0).getInt("mode",initial);
+        if(sound<0||sound>=soundNames.length)sound=initial;
+        soundButton=button("独听",v->chooseSound());top.addView(soundButton);
         top.addView(button("布局",v->layoutMenu()));
         fullButton=button("全屏",v->setFull(layout.full<0?focus:-1));
         top.addView(fullButton);
@@ -163,7 +201,7 @@ public final class SliceActivity extends AppCompatActivity {
         bar.setContentDescription("各段相对进度");
         for(int j=0;j<top.getChildCount();j++){
             View control=top.getChildAt(j);
-            if(control!=status)control.setPadding(dp(7),0,dp(7),0);
+            if(control!=status)control.setPadding(dp(4),0,dp(4),0);
         }
         page.attach(grid,top,bar,dp(48));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -413,7 +451,7 @@ public final class SliceActivity extends AppCompatActivity {
         try{
             SliceLoadControl control=controls[i]=new SliceLoadControl(budget,burstLimit);
             ExoPlayer p=new ExoPlayer.Builder(this).setLoadControl(control).setReleaseTimeoutMs(350).build();engines[i]=p;
-            audio(i,focus==i && new Prefs(this).audioMode()!=Prefs.AUDIO_MUTE);
+            audio(i);
             p.setVideoTextureView(views[i]);
             p.setRepeatMode(Player.REPEAT_MODE_ONE);
             p.setSeekParameters(SeekParameters.CLOSEST_SYNC);
@@ -458,11 +496,10 @@ public final class SliceActivity extends AppCompatActivity {
         }catch(RuntimeException ex){fail(i,"初始化失败",true,false,ex);}
     }
     private void select(int i){
-        focus=i;boolean mute=new Prefs(this).audioMode()==Prefs.AUDIO_MUTE;
+        int previous=focus;
+        focus=i;
         overlay.select(i);
-        for(int k=0;k<n;k++){
-            audio(k,!mute&&i==k);
-        }
+        if(sound==Prefs.AUDIO_FOCUS&&previous!=i){audio(previous);audio(i);}
     }
     private void runWall(boolean on){
         playing=on&&foreground;overlay.playback(playing);
@@ -554,7 +591,7 @@ public final class SliceActivity extends AppCompatActivity {
                 p.isPlaying() && !fresh ? "等画面" : PlayerUi.time(cut(i)+pos));
             if(!text.contentEquals(labels[i].getText()))labels[i].setText(text);
         }
-        status.setText("M3 "+ready+"/"+n);
+        status.setText(""+ready+"/"+n);
         if(SystemClock.elapsedRealtime()-sampled>3000){
             sampled=SystemClock.elapsedRealtime();
             record("就绪 "+ready+"/"+n+" · 首帧 "+slow+"ms");
@@ -563,6 +600,7 @@ public final class SliceActivity extends AppCompatActivity {
     }};
     @Override protected void onResume(){
         super.onResume();foreground=true;watch();
+        if(soundButton!=null)refreshSound();
         if(duration<=0)return;
         if(!opened){open();return;}
         if(initialized<n)ui.post(bootstrap);
@@ -571,6 +609,7 @@ public final class SliceActivity extends AppCompatActivity {
     }
     @Override protected void onPause(){
         endDrag(false);
+        ui.removeCallbacks(configureSound);
         foreground=false;operation="暂停";seeking=false;
         ui.removeCallbacks(advance);ui.removeCallbacks(bootstrap);ui.removeCallbacks(tick);
         if(play!=null)runWall(false);
