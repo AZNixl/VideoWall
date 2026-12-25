@@ -110,10 +110,10 @@ public final class SliceActivity extends AppCompatActivity {
                 refreshSound();
             }).setNegativeButton("取消",null).show();
     }
-    private int soundSlot;
+    private int soundSlot,soundBase;
     private final Runnable configureSound=new Runnable(){public void run(){
         if(!foreground||isFinishing()||soundSlot>=n)return;
-        int i=(focus+soundSlot++)%n;
+        int i=(soundBase+soundSlot++)%n;
         audio(i);
         if(soundSlot<n)ui.postDelayed(this,150);
     }};
@@ -123,8 +123,8 @@ public final class SliceActivity extends AppCompatActivity {
         ui.removeCallbacks(configureSound);
         // Silence deselected streams immediately; stagger decoder transitions separately.
         for(int k=0;k<n;k++)if(engines[k]!=null&&!slots[k].broken)engines[k].setVolume(gain(k));
-        soundSlot=0;
-        if(foreground)ui.post(configureSound);
+        soundBase=focus;soundSlot=0;
+        if(foreground&&initialized>0)ui.post(configureSound);
     }
     private float gain(int i){
         if(sound==Prefs.AUDIO_ALL)return (float)(1.0/Math.sqrt(n));
