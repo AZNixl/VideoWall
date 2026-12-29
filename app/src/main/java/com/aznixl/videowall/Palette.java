@@ -29,6 +29,20 @@ public final class Palette {
     public final int section;
 
     private Palette(Context ctx) {
+        if(FinishUi.current()==FinishUi.GLASS){
+            bg=0xffe4effd;card=0xbfffffff;stroke=0x536787ab;
+            chip=0xccecf5ff;chipOn=0xe5cce6ff;
+            textPrimary=0xff102841;textSecondary=0xff365372;textTertiary=0xff405e7e;
+            accent=0xff0955ac;onAccent=0xffffffff;warn=0xffa83235;section=0xff174f88;
+            return;
+        }
+        if(FinishUi.current()==FinishUi.DECK){
+            bg=0xffded8cb;card=0xfff9f5ed;stroke=0xffcfc5b4;
+            chip=0xffefe8d9;chipOn=0xffffe0bf;
+            textPrimary=0xff30271e;textSecondary=0xff584c40;textTertiary=0xff675743;
+            accent=0xff8d3c12;onAccent=0xffffffff;warn=0xffa22d26;section=0xff673614;
+            return;
+        }
         bg = attr(ctx, R.attr.vwBg);
         card = attr(ctx, R.attr.vwCard);
         stroke = attr(ctx, R.attr.vwStroke);

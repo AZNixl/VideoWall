@@ -1,0 +1,30 @@
+<resources>
+    <style name="VwGlass" parent="">
+        <item name="colorPrimary">#0955AC</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#D3E9FF</item>
+        <item name="colorOnPrimaryContainer">#123B60</item>
+        <item name="colorSurface">#F2F8FF</item>
+        <item name="colorSurfaceContainer">#EDF5FF</item>
+        <item name="colorSurfaceContainerHigh">#F3F9FF</item>
+        <item name="colorOnSurface">#102841</item>
+        <item name="colorOnSurfaceVariant">#365372</item>
+        <item name="colorOutline">#6485A5</item>
+        <item name="android:colorAccent">#0955AC</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="VwDeck" parent="">
+        <item name="colorPrimary">#8D3C12</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#FFE2C5</item>
+        <item name="colorOnPrimaryContainer">#603212</item>
+        <item name="colorSurface">#F8F4ED</item>
+        <item name="colorSurfaceContainer">#F4EEE4</item>
+        <item name="colorSurfaceContainerHigh">#F9F5ED</item>
+        <item name="colorOnSurface">#30271E</item>
+        <item name="colorOnSurfaceVariant">#584C40</item>
+        <item name="colorOutline">#8E8174</item>
+        <item name="android:colorAccent">#8D3C12</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

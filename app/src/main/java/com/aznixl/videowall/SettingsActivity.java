@@ -78,7 +78,7 @@ public class SettingsActivity extends AppCompatActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
     /** onCreate 时用的主题档位；onResume 发现变了就重建自己。 */
-    private int themeModeAtCreate;
+    private int themeModeAtCreate,finishAtCreate;
 
     private interface OnBool {
         void apply(boolean v);
@@ -91,6 +91,7 @@ public class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        FinishUi.applyTheme(this);
         dp = getResources().getDisplayMetrics().density;
         prefs = new Prefs(this);
         page = getIntent().getIntExtra("settingsPage", 0);
@@ -110,13 +111,14 @@ public class SettingsActivity extends AppCompatActivity {
         VALUE = p.accent;
         TEXT_PRIMARY = p.textPrimary;
         themeModeAtCreate = prefs.themeMode();
+        finishAtCreate=prefs.materialStyle();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         // 主题是在这一页改的；manifest 里声明了 uiMode，系统不会自动重建，所以自己来
-        if (prefs.themeMode() != themeModeAtCreate) {
+        if (prefs.themeMode() != themeModeAtCreate || prefs.materialStyle()!=finishAtCreate) {
             recreate();
             return;
         }
@@ -134,7 +136,7 @@ public class SettingsActivity extends AppCompatActivity {
     private View buildUi() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(BG);
+        FinishUi.backdrop(col,BG);
 
         col.setOnApplyWindowInsetsListener((v, insets) -> {
             int t;
@@ -170,6 +172,8 @@ public class SettingsActivity extends AppCompatActivity {
         title.setTextSize(22);
         title.setMaxLines(2);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        FinishUi.toolbar(top,CARD);
+        if(FinishUi.styled())title.setPadding(d(10),0,0,0);
         col.addView(top);
 
         ScrollView sv = new ScrollView(this);
@@ -203,6 +207,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void settingsHome() {
         section("常用设置");
+        category(7,FinishUi.NAMES[prefs.materialStyle()]+(FinishUi.styled()?"":" · "+new String[]{"跟随系统","亮色","暗色"}[Math.max(0,Math.min(2,prefs.themeMode()))]));
         switchItem("视频加载后自动播放", "仅控制是否自动起播，不会定时换片",
                 prefs.autoPlay(), prefs::setAutoPlay);
 
@@ -230,8 +235,7 @@ public class SettingsActivity extends AppCompatActivity {
                 : prefs.asrTranslateMode() == Prefs.TR_API ? "在线接口"
                 : prefs.asrTranslateMode() == 0 ? "显示原文" : "离线英文翻译");
         section("系统与帮助");
-        category(7, prefs.themeMode() == Prefs.THEME_LIGHT ? "亮色"
-                : prefs.themeMode() == Prefs.THEME_DARK ? "暗色" : "跟随系统");
+
         category(8, "VideoWall " + versionLine() + " · 使用指引与解码能力");
     }
 
@@ -537,7 +541,22 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void appearanceSettings() {
-        section("外观");
+        section("界面风格 · 点击预览卡立即应用");
+        for(int i:new int[]{FinishUi.GLASS,FinishUi.DECK,FinishUi.CLASSIC}){
+            final int id=i;
+            View preview=FinishUi.sample(this,i,i==prefs.materialStyle(),()->{
+                if(prefs.materialStyle()==id)return;
+                prefs.setMaterialStyle(id);
+                AppCompatDelegate.setDefaultNightMode(App.nightModeOf(prefs.themeMode()));
+                ui.post(()->{if(!isFinishing()&&!isDestroyed())recreate();});
+            });
+            currentGroup.addView(preview,new LinearLayout.LayoutParams(-1,-2));
+        }
+        section("明暗模式");
+        if(FinishUi.styled()){
+            row("当前使用浅色界面","视频控件保持深色。选择经典原版，可恢复之前的明暗设置。");
+            return;
+        }
 
         choice("主题", "选择应用的外观，播放控制层始终使用深色",
                 new String[]{"跟随系统", "亮色", "暗色"},
@@ -774,10 +793,11 @@ public class SettingsActivity extends AppCompatActivity {
     private void section(String text) {
         TextView heading = new TextView(this);
         heading.setText(text);
-        heading.setTextSize(16);
+        heading.setTextSize(FinishUi.styled()?17:16);
         heading.setTextColor(SECTION);
         heading.setTypeface(android.graphics.Typeface.create(
                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        FinishUi.heading(heading);
         heading.setPadding(d(6), d(20), d(6), d(9));
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         container.addView(heading, new LinearLayout.LayoutParams(-1, -2));
@@ -1014,6 +1034,10 @@ public class SettingsActivity extends AppCompatActivity {
                 new int[]{dark ? 0xFF44C69D : 0xFF008452, dark ? 0xFF526174 : 0xFFCDD5E1}));
         sw.setThumbTintList(new android.content.res.ColorStateList(states,
                 new int[]{dark ? 0xFF102B24 : Color.WHITE, dark ? 0xFFF1F5F9 : 0xFF475569}));
+        if(FinishUi.styled()){
+            sw.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{VALUE,FinishUi.current()==FinishUi.GLASS?0xffa5bacf:0xffb3a896}));
+            sw.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{Color.WHITE,TEXT_PRIMARY}));
+        }
         sw.setContentDescription(title);
         sw.setChecked(value);
         sw.setOnCheckedChangeListener((CompoundButton b, boolean checked) -> onChange.apply(checked));

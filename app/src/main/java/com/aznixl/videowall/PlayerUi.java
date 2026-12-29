@@ -47,7 +47,7 @@ final class PlayerUi {
     }
 
     static void styleSeekBar(SeekBar bar, int index) {
-        bar.setProgressTintList(ColorStateList.valueOf(FOCUS));
+        bar.setProgressTintList(ColorStateList.valueOf(FinishUi.highlight()));
         bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x70FFFFFF));
         bar.setContentDescription("第 " + (index + 1) + " 路播放进度");
@@ -57,7 +57,7 @@ final class PlayerUi {
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.TRANSPARENT);
         if (focused) {
-            border.setStroke(WallUi.dp(context, 2), FOCUS);
+            border.setStroke(WallUi.dp(context, 2), FinishUi.highlight());
         }
         return border;
     }

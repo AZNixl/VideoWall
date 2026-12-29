@@ -29,7 +29,11 @@ final class WallUi {
         return Math.round(context.getResources().getDisplayMetrics().density * value);
     }
 
-    static GradientDrawable surface(Context context, int color, int radius) {
+    static android.graphics.drawable.Drawable surface(Context context,int color,int radius){
+        if(FinishUi.styled())return FinishUi.panel(context,color,radius,false,false);
+        return flat(context,color,radius);
+    }
+    private static GradientDrawable flat(Context context,int color,int radius){
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(dp(context, radius));
@@ -39,8 +43,8 @@ final class WallUi {
     static RippleDrawable ripple(Context context, int fill, int radius, int accent) {
         return new RippleDrawable(
                 ColorStateList.valueOf(Palette.alpha(accent, 0.16f)),
-                surface(context, fill, radius),
-                surface(context, Color.WHITE, radius));
+                FinishUi.styled()?FinishUi.panel(context,fill,radius,true,false):flat(context,fill,radius),
+                flat(context,Color.WHITE,FinishUi.current()==FinishUi.GLASS&&radius>0?32:radius));
     }
 
     static ImageView icon(Context context, int resource, int tint,
@@ -67,6 +71,7 @@ final class WallUi {
         text.setTextSize(TITLE);
         text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         text.setGravity(Gravity.CENTER_VERTICAL);
+        FinishUi.heading(text);
         return text;
     }
 

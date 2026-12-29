@@ -169,6 +169,7 @@ public final class SliceActivity extends AppCompatActivity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        FinishUi.applyTheme(this);
         n=getIntent().getIntExtra("count",0);
         if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
         layout=new SliceLayout(n);

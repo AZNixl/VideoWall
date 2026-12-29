@@ -19,7 +19,9 @@ public class App extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        AppCompatDelegate.setDefaultNightMode(nightModeOf(new Prefs(this).themeMode()));
+        Prefs p=new Prefs(this);
+        FinishUi.use(p.materialStyle());
+        AppCompatDelegate.setDefaultNightMode(nightModeOf(p.themeMode()));
     }
 
     /** 把应用自己的主题档位映射到 AppCompat 的明暗模式。 */

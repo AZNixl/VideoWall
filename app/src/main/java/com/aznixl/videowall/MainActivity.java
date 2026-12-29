@@ -173,7 +173,7 @@ public class MainActivity extends AppCompatActivity {
     /** 本次启动是否已经弹过一次系统权限框 —— 用来区分"还没问过"和"问过被拒了"。 */
     private boolean permAskedOnce;
     /** onCreate 时用的主题档位；onResume 发现设置变了就重建自己。 */
-    private int themeModeAtCreate;
+    private int themeModeAtCreate,finishAtCreate;
     /** onCreate 时系统是不是深色。用于「跟随系统」时把系统变化也接住。 */
     private boolean nightAtCreate;
 
@@ -387,6 +387,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        FinishUi.applyTheme(this);
         dp = getResources().getDisplayMetrics().density;
         prefs = new Prefs(this);
         applyPalette();
@@ -421,6 +422,7 @@ public class MainActivity extends AppCompatActivity {
         CHIP_ON = p.chipOn;
         TEXT3 = p.textTertiary;
         themeModeAtCreate = prefs.themeMode();
+        finishAtCreate=prefs.materialStyle();
         nightAtCreate = isNightNow();
     }
 
@@ -449,7 +451,7 @@ public class MainActivity extends AppCompatActivity {
         //
         // 顺带接住"系统自己切到深色"：那种情况同样不会重建，所以回到前台时补一次。
         // 但**正在播放时不动** —— 那条 uiMode 声明本来就是为了别把视频打断。
-        boolean themePrefChanged = prefs.themeMode() != themeModeAtCreate;
+        boolean themePrefChanged = prefs.themeMode() != themeModeAtCreate || prefs.materialStyle()!=finishAtCreate;
         boolean systemThemeChanged = !playing && isNightNow() != nightAtCreate;
         if (themePrefChanged || systemThemeChanged) {
             recreate();
@@ -967,7 +969,7 @@ public class MainActivity extends AppCompatActivity {
      */
     private View buildIntroView() {
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        FinishUi.backdrop(sv,BG);
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1054,7 +1056,7 @@ public class MainActivity extends AppCompatActivity {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(ACCENT);
         bg.setCornerRadius(12 * dp);
-        introPrimary.setBackground(bg);
+        introPrimary.setBackground(FinishUi.styled()?WallUi.ripple(this,ACCENT,14,Color.WHITE):bg);
         introPrimary.setOnClickListener(v -> onIntroPrimary());
         col.addView(introPrimary);
 
@@ -1205,6 +1207,10 @@ public class MainActivity extends AppCompatActivity {
      * 系统不会自动重建。
      */
     private void toggleTheme() {
+        if(FinishUi.styled()){
+            startActivity(new Intent(this,SettingsActivity.class).putExtra("settingsPage",7));
+            return;
+        }
         int next;
         switch (prefs.themeMode()) {
             case Prefs.THEME_LIGHT:
@@ -1473,7 +1479,7 @@ public class MainActivity extends AppCompatActivity {
             bg.setColor(on ? CHIP_ON : CHIP);
             bg.setCornerRadius(50 * dp);
             bg.setStroke(d(on ? 2 : 0), ACCENT);
-            chip.setBackground(bg);
+            chip.setBackground(FinishUi.styled()?FinishUi.panel(this,on?CHIP_ON:CHIP,18,true,on):bg);
         }
     }
 
@@ -1516,7 +1522,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout buildPickView() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(BG);
+        FinishUi.backdrop(col,BG);
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -1547,6 +1553,14 @@ public class MainActivity extends AppCompatActivity {
 
         top.addView(WallUi.icon(this, R.drawable.ic_settings, TEXT_PRIMARY, "设置",
                 v -> startActivity(new Intent(this, SettingsActivity.class))));
+        if(FinishUi.styled()){
+            top.setPadding(d(12),d(6),d(5),d(6));
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setTextSize(22);
+            themeButton.setContentDescription("外观与主题");
+        }
+        FinishUi.toolbar(top,CARD);
         col.addView(top);
         resumeWall = new TextView(this);
         resumeWall.setTextSize(16);
@@ -1566,7 +1580,9 @@ public class MainActivity extends AppCompatActivity {
                     }).setNegativeButton("取消", null).show();
             return true;
         });
-        col.addView(resumeWall,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams resumeLp=new LinearLayout.LayoutParams(-1,-2);
+        if(FinishUi.styled())resumeLp.setMargins(d(16),0,d(16),d(8));
+        col.addView(resumeWall,resumeLp);
 
         breadcrumb = new TextView(this);
         breadcrumb.setTextColor(TEXT_PRIMARY);
@@ -1579,7 +1595,7 @@ public class MainActivity extends AppCompatActivity {
         col.addView(breadcrumb);
 
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(BG);
+        if(!FinishUi.styled())sv.setBackgroundColor(BG);
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
         listContainer.setPadding(d(WallUi.PAGE), 0, d(WallUi.PAGE), d(16));
@@ -1596,7 +1612,8 @@ public class MainActivity extends AppCompatActivity {
 
         pickBottomBar = new LinearLayout(this);
         pickBottomBar.setOrientation(LinearLayout.VERTICAL);
-        pickBottomBar.setBackgroundColor(CARD);
+        if(FinishUi.styled())pickBottomBar.setBackground(WallUi.surface(this,CARD,0));
+        else pickBottomBar.setBackgroundColor(CARD);
         pickBottomBar.setPadding(d(16), d(10), d(16), d(12));
 
         slotsBar = new LinearLayout(this);
@@ -2064,7 +2081,7 @@ public class MainActivity extends AppCompatActivity {
         GradientDrawable ibg = new GradientDrawable();
         ibg.setColor(CHIP_ON);
         ibg.setCornerRadius(9 * dp);
-        icon.setBackground(ibg);
+        icon.setBackground(FinishUi.styled()?WallUi.surface(this,CHIP_ON,10):ibg);
         r.addView(icon, ilp);
 
         LinearLayout col = new LinearLayout(this);
@@ -2139,7 +2156,7 @@ public class MainActivity extends AppCompatActivity {
             bg.setColor(CHIP_ON);
             bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
-            v.setBackground(bg);
+            v.setBackground(FinishUi.styled()?FinishUi.panel(this,CHIP_ON,16,false,true):bg);
         }
 
         // 缩略图 + 右上角勾选标记：用 FrameLayout 叠上去。
@@ -2209,7 +2226,7 @@ public class MainActivity extends AppCompatActivity {
             bg.setColor(CHIP_ON);
             bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
-            r.setBackground(bg);
+            r.setBackground(FinishUi.styled()?FinishUi.panel(this,CHIP_ON,16,false,true):bg);
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(0, d(4), 0, d(4));
@@ -2293,7 +2310,7 @@ public class MainActivity extends AppCompatActivity {
             bg.setColor(CHIP_ON);
             bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
-            row.setBackground(bg);
+            row.setBackground(FinishUi.styled()?FinishUi.panel(this,CHIP_ON,16,false,true):bg);
         } else {
             card(row);
         }
@@ -2313,7 +2330,7 @@ public class MainActivity extends AppCompatActivity {
             bg.setColor(CHIP_ON);
             bg.setCornerRadius(WallUi.CARD_RADIUS * dp);
             bg.setStroke(d(2), ACCENT);
-            cardView.setBackground(bg);
+            cardView.setBackground(FinishUi.styled()?FinishUi.panel(this,CHIP_ON,16,false,true):bg);
         } else {
             card(cardView);
         }
@@ -2368,7 +2385,7 @@ public class MainActivity extends AppCompatActivity {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(OVER_VIDEO_SCRIM);
+        FinishUi.playerBar(topBar,OVER_VIDEO_SCRIM);
 
         // 键放在横向滚动容器里。单视频时最多 8 个键
         // （返回/播放暂停/重播/布局/音频/A-B/字幕/语言），每个 152px，
@@ -4775,7 +4792,8 @@ public class MainActivity extends AppCompatActivity {
         languageButton.setBackground(tintCircleBg(picked ? PlayerUi.ACTIVE : OVER_VIDEO_CHIP));
     }
 
-    private GradientDrawable tintCircleBg(int color) {
+    private android.graphics.drawable.Drawable tintCircleBg(int color) {
+        if(FinishUi.styled())return FinishUi.panel(this,color,16,true,false);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
         bg.setCornerRadius(50 * dp);

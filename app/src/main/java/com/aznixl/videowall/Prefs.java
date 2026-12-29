@@ -111,7 +111,15 @@ public final class Prefs {
     /** 始终暗色。 */
     public static final int THEME_DARK = 2;
 
+    public int materialStyle(){return bounded("material_style",0,2);}
+    public void setMaterialStyle(int style){
+        if(style<0||style>2)return;
+        sp.edit().putInt("material_style",style).apply();
+        FinishUi.use(style);
+    }
+    // Do not overwrite the user's original light/dark preference when trying a finish.
     public int themeMode() {
+        if(materialStyle()!=FinishUi.CLASSIC)return THEME_LIGHT;
         return sp.getInt("themeMode", THEME_SYSTEM);
     }
 

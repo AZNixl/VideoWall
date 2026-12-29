@@ -50,6 +50,7 @@ public final class CompareActivity extends AppCompatActivity {
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        FinishUi.applyTheme(this);
         n=getIntent().getIntExtra("count",0); slice=false;
         if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
         players=new MediaPlayer[n]; views=new WallVideoView[n]; boxes=new FrameLayout[n];

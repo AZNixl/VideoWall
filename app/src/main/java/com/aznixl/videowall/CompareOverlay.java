@@ -26,8 +26,14 @@ final class CompareOverlay extends FrameLayout {
     void attach(View grid, View top, View bar, int barHeight) {
         toolbar = top;
         progress = bar;
-        top.setBackgroundColor(0xd912151a);
-        bar.setBackgroundColor(0xd912151a);
+        FinishUi.playerBar(top,0xd912151a);
+        FinishUi.playerBar(bar,0xd912151a);
+        if(FinishUi.styled()&&bar instanceof android.widget.SeekBar){
+            android.widget.SeekBar seek=(android.widget.SeekBar)bar;
+            seek.setProgressTintList(android.content.res.ColorStateList.valueOf(FinishUi.highlight()));
+            seek.setThumbTintList(android.content.res.ColorStateList.valueOf(0xfffafbfc));
+            seek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x78ffffff));
+        }
         top.setClickable(true);
         addView(grid, new LayoutParams(-1, -1));
         addView(top, new LayoutParams(-1, -2, Gravity.TOP));
