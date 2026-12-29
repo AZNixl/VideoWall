@@ -378,6 +378,13 @@ public class SettingsActivity extends AppCompatActivity {
                 prefs.showThumbnails(), prefs::setShowThumbnails);
 
         foldersExclusionItem();
+        row("封面刮削", "长按视频选帧、提取内嵌封面或用自己的 TMDB 只读令牌搜索海报。长按文件夹可批量离线刮削。请开启缩略图显示。");
+        action("清除自定义封面","仅清除 VideoWall 保存的图片，不会修改视频",()->
+            new MaterialAlertDialogBuilder(this).setTitle("恢复所有系统缩略图？")
+                .setMessage("包含手动选帧和联网海报，清除后需重新刮削。")
+                .setNegativeButton("取消",null).setPositiveButton("清除",(dlg,which)->pool.execute(()->{
+                    int count=CoverArt.clear(this);ui.post(()->{if(!isDestroyed()&&!isFinishing())toast("已清除 "+count+" 张封面");});
+                })).show());
 
         choice("文件夹排序", null,
                 new String[]{"按视频数量", "按名称"},
@@ -468,7 +475,9 @@ public class SettingsActivity extends AppCompatActivity {
 
         int translation = prefs.asrTranslateMode();
         if (translation == Prefs.TR_API) {
-            row("隐私提示", "在线翻译会将字幕文本发送至你配置的服务，请确认服务可信。");
+            switchItem("允许发送字幕文本", "仅在开启后向你配置的在线翻译服务发送字幕。与海报搜索相互独立。",
+                getSharedPreferences("network_opt_in",0).getBoolean("translation",false),
+                enabled->getSharedPreferences("network_opt_in",0).edit().putBoolean("translation",enabled).apply());
             // ---- 在线接口
             textInput("翻译接口地址", "OpenAI 兼容的 base URL，例如 https://api.deepseek.com/v1",
                     prefs.trBase(), v -> {
@@ -670,8 +679,8 @@ public class SettingsActivity extends AppCompatActivity {
     /** 只显示个数，点了才去查文件夹列表 —— 避免每次进设置页都扫一遍媒体库。 */
     private void foldersExclusionItem() {
         int n = Prefs.parseFolders(prefs.excludedFolders()).size();
-        LinearLayout r = row("不显示的文件夹",
-                n > 0 ? ("已隐藏 " + n + " 个，点这里调整") : "首页只显示没被排除的文件夹");
+        LinearLayout r = row("隐藏文件夹",
+                n > 0 ? ("已隐藏 " + n + " 个，取消勾选后保存即可恢复") : "长按文件夹可隐藏，也可以在这里批量管理");
 
         TextView value = new TextView(this);
         value.setText(n > 0 ? String.valueOf(n) : "");
@@ -693,7 +702,7 @@ public class SettingsActivity extends AppCompatActivity {
             final List<Bucket> buckets = queryBuckets();
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (buckets.isEmpty()) {
+                if (buckets.isEmpty() && Prefs.parseFolders(prefs.excludedFolders()).isEmpty()) {
                     toast("媒体库里没有文件夹");
                     return;
                 }
@@ -710,7 +719,8 @@ public class SettingsActivity extends AppCompatActivity {
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     new String[]{
                             MediaStore.Video.Media.BUCKET_ID,
-                            MediaStore.Video.Media.BUCKET_DISPLAY_NAME},
+                            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                            Build.VERSION.SDK_INT>=29?MediaStore.Video.Media.RELATIVE_PATH:MediaStore.Video.Media.DATA},
                     null, null, null);
             if (c != null) {
                 int iId = c.getColumnIndex(MediaStore.Video.Media.BUCKET_ID);
@@ -719,6 +729,9 @@ public class SettingsActivity extends AppCompatActivity {
                     long id = iId >= 0 ? c.getLong(iId) : 0L;
                     if (map.containsKey(id)) continue;
                     String name = iName >= 0 ? c.getString(iName) : null;
+                    String path=c.getString(2);
+                    if(path!=null&&Build.VERSION.SDK_INT<29)path=new java.io.File(path).getParent();
+                    if(path!=null&&!path.isEmpty())name=path;
                     map.put(id, name == null || name.isEmpty() ? "未分类" : name);
                 }
             }
@@ -751,13 +764,16 @@ public class SettingsActivity extends AppCompatActivity {
         for (int i = 0; i < ids.size(); i++) checked[i] = current.containsKey(ids.get(i));
 
         new MaterialAlertDialogBuilder(this)
-                .setTitle("勾选的文件夹不出现在首页")
+                .setTitle("勾选隐藏，取消勾选恢复")
+                .setNeutralButton("全部恢复",(dialog,which)->new MaterialAlertDialogBuilder(this)
+                    .setMessage("在媒体库中重新显示所有已隐藏的文件夹？").setNegativeButton("取消",null)
+                    .setPositiveButton("全部显示",(d,i)->{prefs.setExcludedFolders("");rebuildItems();toast("已全部显示");}).show())
                 .setMultiChoiceItems(names.toArray(new String[0]), checked,
                         (dialog, which, isChecked) -> checked[which] = isChecked)
                 .setPositiveButton("保存", (dialog, which) -> {
                     LinkedHashMap<Long, String> picked = new LinkedHashMap<>();
                     for (int i = 0; i < ids.size(); i++) {
-                        if (checked[i]) picked.put(ids.get(i), names.get(i));
+                        if (checked[i]) picked.put(ids.get(i), current.containsKey(ids.get(i))?current.get(ids.get(i)):names.get(i));
                     }
                     prefs.setExcludedFolders(Prefs.formatFolders(picked));
                     toast(picked.isEmpty() ? "已全部显示" : ("已隐藏 " + picked.size() + " 个文件夹"));

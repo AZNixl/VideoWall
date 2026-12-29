@@ -135,6 +135,19 @@ public class MainActivity extends AppCompatActivity {
             };
 
     private Prefs prefs;
+    private CoverArt covers;
+    private long coverVersion;
+    private volatile int imageEpoch;
+    private String lastHidden="";
+    private void invalidateArtwork(){
+        imageEpoch++;
+        coverVersion=CoverArt.version(this);
+        thumbCache.evictAll();
+    }
+    private void artworkChanged(){
+        invalidateArtwork();
+        if(!loading&&!playing)refreshPickUi();
+    }
 
     /**
      * 窗口内边距（状态栏 / 导航栏 / 挖孔）。四个方向都只记录「见过的最大值」：
@@ -390,6 +403,9 @@ public class MainActivity extends AppCompatActivity {
         FinishUi.applyTheme(this);
         dp = getResources().getDisplayMetrics().density;
         prefs = new Prefs(this);
+        covers=new CoverArt(this,this::artworkChanged);
+        coverVersion=CoverArt.version(this);
+        lastHidden=prefs.excludedFolders();
         applyPalette();
         // 启动就把识别模型目录建出来。放在 Android/media 下，文件管理器能直接读写，
         // 用户下完 .bin 丢进去即可 —— 但目录得先存在，否则用户找不到该往哪儿放。
@@ -477,6 +493,7 @@ public class MainActivity extends AppCompatActivity {
         }
         syncQuickButtons();
         syncTopButtons();
+        if(coverVersion!=CoverArt.version(this))invalidateArtwork();
         if (loading || playing) return;
         sortFolders();
         sortVideosInFolders();
@@ -733,6 +750,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
+        if(covers!=null)covers.close();
         thumbCache.evictAll();
         pool.shutdownNow();
         super.onDestroy();
@@ -1029,8 +1047,8 @@ public class MainActivity extends AppCompatActivity {
 
         perm.addView(introSection("关于权限"));
         perm.addView(introBody("需要「" + permLabel() + "」权限才能列出本机视频。\n\n"
-                + "· 只读取视频的文件名 / 时长 / 分辨率，不读取内容、不上传\n"
-                + "· 本应用不申请网络权限，结构上就无法联网\n"
+                + "· 本地视频播放和封面提取均在本机完成，不上传视频\n"
+                + "· 可选联网功能：TMDB 搜索提交确认的片名，在线翻译提交字幕文本\n"
                 + "· 不授权也能安装，但列表会是空的（什么都播不了）"));
         col.addView(perm);
 
@@ -1709,6 +1727,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshPickUi() {
+        String raw=prefs.excludedFolders();
+        if(!lastHidden.equals(raw)){
+            lastHidden=raw;
+            openedFolder=null;
+            breadcrumb.setVisibility(View.GONE);
+            treeExpanded.clear();
+            ++prepareRequest;
+        }
+        java.util.Set<Long> hidden=Prefs.parseFolders(raw).keySet();
+        if(picked.removeIf(item->item!=null&&hidden.contains(item.bucketId)))savePick();
         updateResumeWall();
         renderSlots();
 
@@ -1789,6 +1817,9 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         TreeNode root = buildTree();
+        if(root.children.isEmpty()&&root.videos.isEmpty()){
+            listContainer.addView(hint("暂无可见视频，可在设置中恢复隐藏文件夹"));return;
+        }
         Log.i(TAG, "树形目录：" + countNodes(root) + " 个目录，顶层 " + root.children.size()
                 + " 个，根下视频 " + root.videos.size());
         for (TreeNode child : root.children.values()) {
@@ -1802,7 +1833,9 @@ public class MainActivity extends AppCompatActivity {
 
     private TreeNode buildTree() {
         TreeNode root = new TreeNode("", "");
+        java.util.Set<Long> hidden=Prefs.parseFolders(prefs.excludedFolders()).keySet();
         for (MediaItem it : allItems) {
+            if(hidden.contains(it.bucketId))continue;
             TreeNode node = root;
             if (it.relDir != null && !it.relDir.isEmpty()) {
                 StringBuilder path = new StringBuilder();
@@ -1873,9 +1906,34 @@ public class MainActivity extends AppCompatActivity {
             else treeExpanded.add(node.path);
             renderTree();
         });
+        r.setOnLongClickListener(v->{
+            List<MediaItem> branch=new ArrayList<>();
+            collectTree(node,branch);
+            folderTools(node.path,branch,true);
+            return true;
+        });
         return r;
     }
 
+    private void collectTree(TreeNode node,List<MediaItem> result){
+        result.addAll(node.videos);
+        for(TreeNode child:node.children.values())collectTree(child,result);
+    }
+    private void folderTools(String label,List<MediaItem> items,boolean canHide){
+        String[] actions=canHide?new String[]{"批量刮削本地封面","隐藏文件夹"}:new String[]{"批量刮削本地封面"};
+        new MaterialAlertDialogBuilder(this).setTitle(label).setItems(actions,(dialog,index)->{
+            if(index==0){covers.batch(items);return;}
+            LinkedHashMap<Long,String> add=new LinkedHashMap<>();
+            for(MediaItem it:items)add.put(it.bucketId,it.relDir==null||it.relDir.isEmpty()?it.bucketName:it.relDir);
+            new MaterialAlertDialogBuilder(this).setTitle("隐藏「"+label+"」？")
+                .setMessage("将在 VideoWall 中隐藏已列出的 "+add.size()+" 个目录及其视频，并移除相应选片。不删除文件或收藏。可在设置 → 媒体库与随机播放 → 隐藏文件夹中恢复。")
+                .setNegativeButton("取消",null).setPositiveButton("隐藏",(d,w)->{
+                    LinkedHashMap<Long,String> hidden=Prefs.parseFolders(prefs.excludedFolders());
+                    hidden.putAll(add);prefs.setExcludedFolders(Prefs.formatFolders(hidden));
+                    refreshPickUi();toast("已隐藏，可在设置中恢复");
+                }).show();
+        }).setNegativeButton("取消",null).show();
+    }
     private int subtreeCount(TreeNode n) {
         int c = n.videos.size();
         for (TreeNode ch : n.children.values()) c += subtreeCount(ch);
@@ -2016,7 +2074,7 @@ public class MainActivity extends AppCompatActivity {
         v.setPadding(d(12), d(12), d(12), d(12));
         card(v);
 
-        if (prefs.showThumbnails() && !f.items.isEmpty() && Build.VERSION.SDK_INT >= 29) {
+        if (prefs.showThumbnails() && !f.items.isEmpty()) {
             ImageView cover = new ImageView(this);
             WallUi.roundImage(cover, CHIP);
             v.addView(cover, new LinearLayout.LayoutParams(-1, d(90)));
@@ -2047,6 +2105,7 @@ public class MainActivity extends AppCompatActivity {
         v.addView(c, new LinearLayout.LayoutParams(-1, -2));
 
         v.setOnClickListener(x -> openFolder(f));
+        v.setOnLongClickListener(x->{folderTools(f.name,f.items,f.id!=-1);return true;});
         return v;
     }
 
@@ -2058,7 +2117,7 @@ public class MainActivity extends AppCompatActivity {
         t.setTextSize(14);
         t.setGravity(Gravity.CENTER);
         t.setPadding(d(14), d(18), d(14), d(18));
-        t.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        t.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class).putExtra("settingsPage",4)));
         return t;
     }
 
@@ -2108,6 +2167,7 @@ public class MainActivity extends AppCompatActivity {
         r.addView(arrow);
 
         r.setOnClickListener(v -> openFolder(f));
+        r.setOnLongClickListener(v->{folderTools(f.name,f.items,f.id!=-1);return true;});
         return r;
     }
 
@@ -2205,6 +2265,7 @@ public class MainActivity extends AppCompatActivity {
         m.setTextSize(13);
         v.addView(m, new LinearLayout.LayoutParams(-1, -2));
 
+        v.setOnLongClickListener(x->{covers.menu(it);return true;});
         v.setOnClickListener(x -> {
             togglePick(it);
             // 只刷新这一张卡，不重建列表
@@ -2272,6 +2333,7 @@ public class MainActivity extends AppCompatActivity {
         cLp.setMargins(d(8), 0, 0, 0);
         r.addView(check, cLp);
 
+        r.setOnLongClickListener(v->{covers.menu(it);return true;});
         r.setOnClickListener(v -> {
             togglePick(it);
             // 只刷新这一行，不重建列表
@@ -4528,6 +4590,9 @@ public class MainActivity extends AppCompatActivity {
         int mode = prefs.asrTranslateMode();
 
         if (mode == Prefs.TR_API) {
+            if(!getSharedPreferences("network_opt_in",0).getBoolean("translation",false)){
+                toast("请先在设置 → 字幕翻译中允许发送字幕文本");return null;
+            }
             Translator t = new Translator(prefs.trBase(), prefs.trKey(),
                     prefs.trModel(), prefs.trTarget());
             if (!t.isConfigured()) {
@@ -6778,6 +6843,9 @@ public class MainActivity extends AppCompatActivity {
 
             ui.post(() -> {
                 loading = false;
+                invalidateArtwork();
+                openedFolder=null;
+                breadcrumb.setVisibility(View.GONE);
                 allItems.clear();
                 allItems.addAll(found);
                 folders.clear();
@@ -6856,6 +6924,7 @@ public class MainActivity extends AppCompatActivity {
         if (raw == null || raw.isEmpty()) return;
 
         picked.clear();
+        java.util.Set<Long> excluded=Prefs.parseFolders(prefs.excludedFolders()).keySet();
         for (String part : raw.split(",")) {
             String s = part.trim();
             if (s.isEmpty()) continue;
@@ -6866,7 +6935,7 @@ public class MainActivity extends AppCompatActivity {
                 continue;
             }
             for (MediaItem it : allItems) {
-                if (it.id == id && !picked.contains(it)) {
+                if (it.id == id && !excluded.contains(it.bucketId) && !picked.contains(it)) {
                     picked.add(it);
                     break;
                 }
@@ -6890,15 +6959,22 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void showArt(ImageView target,Bitmap image){
+        target.setScaleType(image!=null&&image.getHeight()>image.getWidth()?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
+        target.setImageBitmap(image);
+    }
     private void loadThumb(MediaItem it, ImageView target) {
+        final int epoch=imageEpoch;
         // 回收列表行时使用独立请求标记，避免旧图片覆盖新绑定。
         Object request = new Object();
         target.setTag(request);
         Bitmap cached = thumbCache.get(it.id);
-        target.setImageBitmap(cached);
+        showArt(target,cached);
         if (cached != null || pool.isShutdown()) return;
         pool.execute(() -> {
+            if(epoch!=imageEpoch||Thread.currentThread().isInterrupted())return;
             Bitmap bmp = thumbCache.get(it.id);
+            if(bmp==null)bmp=CoverArt.read(this,it);
             if (bmp == null) {
                 try {
                     if (Build.VERSION.SDK_INT >= 29) {
@@ -6914,8 +6990,9 @@ public class MainActivity extends AppCompatActivity {
             if (result == null) return;
             ui.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                if(epoch!=imageEpoch)return;
                 thumbCache.put(it.id, result);
-                if (target.getTag() == request) target.setImageBitmap(result);
+                if (target.getTag() == request) showArt(target,result);
             });
         });
     }
