@@ -292,6 +292,8 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void layoutSettings() {
         section("窗口与画面");
+        switchItem("智能黑边裁剪", "自动检测所有播放窗口，包括换片、时间切片与多区域。仅裁剪稳定黑边，不修改原片。",
+                AutoBorders.enabled(this), on->AutoBorders.set(this,on));
         choice("默认画面比例", "新视频使用此比例，恢复视频墙时保留原画面",
                 Prefs.PICTURE_NAMES, prefs.pictureMode(), prefs::setPictureMode);
         switchItem("显示分隔把手", "随播放控件显示，双击把手重置对应方向",

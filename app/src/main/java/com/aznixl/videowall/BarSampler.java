@@ -6,10 +6,10 @@ import android.os.Build;
 
 /** One worker, no seek on live players. */
 final class BarSampler {
-    static float[] sample(Context context,MediaItem source){
+    static float[] sample(Context context,android.net.Uri source){
         MediaMetadataRetriever m=new MediaMetadataRetriever();
         try{
-            m.setDataSource(context,source.uri());
+            m.setDataSource(context,source);
             long ms=Long.parseLong(m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
             if(ms<1000)return null;
             BorderScan scan=null;int[] pixels=null;int w=0,h=0;

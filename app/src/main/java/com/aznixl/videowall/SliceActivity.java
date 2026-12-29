@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /** 同片多看，不写入常规视频墙的进度和会话。 */
 @androidx.media3.common.util.UnstableApi
 public final class SliceActivity extends AppCompatActivity {
+    private final AutoBorders borders=new AutoBorders(()->{});
     private final Handler ui=new Handler(Looper.getMainLooper());
     private int n,focus;
     private long duration;
@@ -196,7 +197,7 @@ public final class SliceActivity extends AppCompatActivity {
         fullButton=button("全屏",v->setFull(layout.full<0?focus:-1));
         top.addView(fullButton);
         play=button("播放",v->runWall(!playing));top.addView(play);
-        top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
+        top.addView(button("复位",v->{for(WallVideoView view:views){borders.bypass(view);view.setMode(0);}}));
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription("各段相对进度");
@@ -282,7 +283,7 @@ public final class SliceActivity extends AppCompatActivity {
                 else if(key==6){
                     new MaterialAlertDialogBuilder(this).setTitle("第 "+(id+1)+" 段画面")
                         .setSingleChoiceItems(new String[]{"完整显示","裁剪填满","拉伸铺满"},views[id].mode(),
-                            (dialog,index)->{views[id].setMode(index);dialog.dismiss();}).show();
+                            (dialog,index)->{views[id].changeMode(index);dialog.dismiss();}).show();
                     return;
                 }else layout.reset();
                 if(layout.full>=0)setFull(-1);else arrange();
@@ -360,6 +361,7 @@ public final class SliceActivity extends AppCompatActivity {
     private void open(){
         if(opened)return;
         heartbeat=SystemClock.uptimeMillis();opened=true;
+        for(WallVideoView view:views)borders.bind(view,getIntent().getData());
         budget=(int)Math.max(2*MB,Math.min(12*MB,Runtime.getRuntime().maxMemory()/5/n));
         burstLimit=(int)Math.max(budget,Math.min(20L*MB,Runtime.getRuntime().maxMemory()*45/100/n));
         record("初始化，每路目标 "+budget/1024+" KiB");
@@ -600,7 +602,7 @@ public final class SliceActivity extends AppCompatActivity {
         ui.postDelayed(this,250);
     }};
     @Override protected void onResume(){
-        super.onResume();foreground=true;watch();
+        super.onResume();foreground=true;borders.resume(this);watch();
         if(soundButton!=null)refreshSound();
         if(duration<=0)return;
         if(!opened){open();return;}
@@ -608,7 +610,7 @@ public final class SliceActivity extends AppCompatActivity {
         if(generation>0&&nextSlot<n)ui.post(advance);
         ui.removeCallbacks(tick);ui.post(tick);
     }
-    @Override protected void onPause(){
+    @Override protected void onPause(){borders.pause();
         endDrag(false);
         ui.removeCallbacks(configureSound);
         foreground=false;operation="暂停";seeking=false;
@@ -617,7 +619,7 @@ public final class SliceActivity extends AppCompatActivity {
         if(watcher!=null)watcher.interrupt();
         super.onPause();
     }
-    @Override protected void onDestroy(){
+    @Override protected void onDestroy(){borders.reset();
         ui.removeCallbacksAndMessages(null);
         for(int i=0;i<engines.length;i++)retire(i);
         super.onDestroy();

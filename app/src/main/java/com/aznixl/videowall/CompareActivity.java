@@ -24,6 +24,7 @@ public final class CompareActivity extends AppCompatActivity {
             }).show();
     }
 
+    private final AutoBorders borders=new AutoBorders(()->{});
     private final Handler ui=new Handler(Looper.getMainLooper());
     private CompareOverlay overlay;
     private FrameLayout grid;
@@ -64,7 +65,7 @@ public final class CompareActivity extends AppCompatActivity {
         top.addView(button("返回",v->finish()));
         status=button("准备中",null); top.addView(status,new LinearLayout.LayoutParams(0,-2,1));
         play=button("播放",v->runWall(!playing));top.addView(play);
-        top.addView(button("复位",v->{for(WallVideoView view:views)view.setMode(0);}));
+        top.addView(button("复位",v->{for(WallVideoView view:views){borders.bypass(view);view.setMode(0);}}));
         grid=new FrameLayout(this);grid.setMotionEventSplittingEnabled(false);
         bar=new SeekBar(this);bar.setMax(10000);bar.setEnabled(false);
         bar.setContentDescription(slice ? "各段相对进度" : "公共进度");
@@ -160,6 +161,7 @@ public final class CompareActivity extends AppCompatActivity {
             if(!slice && i>0){
                 views[i].restorePicture(0,2.5f,2f*(i-1)/(n-2)-1,0);
             }
+            borders.bind(views[i],getIntent().getData());
             labels[i].setText(slice ? PlayerUi.time(start(i))+" – "+PlayerUi.time(end(i)) : i==0 ? "全景" : "局部 "+i);
         }
         status.setText(slice ? "时间切片" : "多区域");bar.setEnabled(true);select(0);seekAll(0);
@@ -220,7 +222,7 @@ public final class CompareActivity extends AppCompatActivity {
         since[i]=SystemClock.uptimeMillis();
         request(i,progress);precise[i]=true;
         labels[i].setText("重新加载");
-        v.setVideoURI(getIntent().getData());v.restorePicture(mode,scale,x,y);
+        v.setVideoURI(getIntent().getData());v.restorePicture(mode,scale,x,y);borders.bind(v,getIntent().getData());
     }
     private final Runnable tick=new Runnable(){public void run(){
         if(!playing||failed||!foreground)return;
@@ -257,7 +259,7 @@ public final class CompareActivity extends AppCompatActivity {
         for(WallVideoView v:views)if(v!=null)v.stopPlayback();
         Toast.makeText(this,reason,Toast.LENGTH_LONG).show();
     }
-    @Override protected void onResume(){super.onResume();foreground=true;initPlayback();}
-    @Override protected void onPause(){foreground=false;seeking=false;runWall(false);super.onPause();}
-    @Override protected void onDestroy(){failed=true;ui.removeCallbacksAndMessages(null);if(views!=null)for(WallVideoView v:views)if(v!=null)v.stopPlayback();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();foreground=true;borders.resume(this);initPlayback();}
+    @Override protected void onPause(){borders.pause();foreground=false;seeking=false;runWall(false);super.onPause();}
+    @Override protected void onDestroy(){borders.reset();failed=true;ui.removeCallbacksAndMessages(null);if(views!=null)for(WallVideoView v:views)if(v!=null)v.stopPlayback();super.onDestroy();}
 }

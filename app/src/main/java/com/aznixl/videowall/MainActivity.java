@@ -364,6 +364,7 @@ public class MainActivity extends AppCompatActivity {
         boolean shuffleLocked, randomStart, preservePause;
 
         void reset() {
+            borders.forget(vv);
             channel.detach();
             if (gestures != null) gestures.cancel();
             // 先使旧回调失效，再停止并释放本格的播放器。
@@ -461,6 +462,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         playbackForeground = true;
+        borders.resume(this);
         policyResumed = true;
         // 用户可能刚在设置里改了明暗。manifest 里为了不打断播放而声明了 uiMode，
         // 系统不会自动重建 Activity —— 这里自己比对、自己重建一次。
@@ -571,7 +573,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
-        cancelScan();
+        borders.pause();
         policyResumed = false;
         invalidatePlan();
         cancelPlayerGestures();
@@ -757,7 +759,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
-        cancelScan();borderWorker.shutdownNow();
+        borders.reset();
         if(covers!=null)covers.close();
         thumbCache.evictAll();
         pool.shutdownNow();
@@ -2663,14 +2665,14 @@ public class MainActivity extends AppCompatActivity {
         layoutButton = pillIconFlat(R.drawable.ic_view_grid, v -> {
             // 放大态下排布被那一格占着，先退出放大，否则改了排布看不出任何变化
             if (zoomed >= 0) restoreFromZoom();
-            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格", "保存当前视频墙", "智能黑边 · 当前窗口"};
+            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格", "保存当前视频墙", "智能黑边 · 全部视频："+(AutoBorders.enabled(this)?"已开启":"已关闭")};
             new MaterialAlertDialogBuilder(this)
                     .setTitle("播放布局")
                     .setSingleChoiceItems(names, prefs.layoutMode(), (dialog, which) -> {
                         if(which>=4){
                             dialog.dismiss();
                             if(!playing||assignedCount<1)return;
-                            if(which==4)new WallShelf(this).save(captureWall());else scanEdges(cells[focused]);
+                            if(which==4)new WallShelf(this).save(captureWall());else toggleBorders();
                             return;
                         }
                         prefs.setLayoutMode(which);
@@ -3127,7 +3129,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override public void resetTransform() {
                 if (!canTransform()) return;
-                c.vv.setMode(WallVideoView.FIT);
+                borders.bypass(c.vv);c.vv.setMode(WallVideoView.FIT);
                 flashHud("第 " + (c.slot + 1) + " 路 · 已恢复默认画面");
             }
 
@@ -5378,6 +5380,7 @@ public class MainActivity extends AppCompatActivity {
     private void openWall(List<MediaItem> sources, WallSession saved, List<Integer> kept) {
         int n=sources.size();
         if (playing || n<1 || n>EXPERIMENT_LIMIT) return;
+        borders.resume(this);
         ++prepareRequest;
         for (Cell c : cells) c.reset();
         recentWall.clear();
@@ -5992,42 +5995,24 @@ public class MainActivity extends AppCompatActivity {
                 replace == null ? "收藏夹 · 添加视频" : "收藏夹 · 更换视频源").show();
     }
 
-    private final ExecutorService borderWorker=Executors.newSingleThreadExecutor();
-    private java.util.concurrent.Future<?> scanJob;
-    private int scanEpoch;
-    private void cancelScan(){
-        scanEpoch++;if(scanJob!=null)scanJob.cancel(true);scanJob=null;
-    }
-    private void scanEdges(Cell cell){
-        if(!playing||cell==null||cell.stale||cell.current==null||cell.mp==null){toast("请等待视频准备完成");return;}
-        cancelScan();WallVideoView view=cell.vv;
-        if(view.trimX()>0||view.trimY()>0){
-            view.setMode(WallVideoView.FIT);scheduleWallSave();flashHud("已还原完整画面");return;
-        }
-        final MediaItem source=cell.current;int epoch=scanEpoch,revision=view.pictureRevision();
-        flashHud("正在检测第 "+(cell.slot+1)+" 路黑边…");
-        scanJob=borderWorker.submit(()->{
-            float[] r=BarSampler.sample(getApplicationContext(),source);
-            ui.post(()->{
-                if(epoch!=scanEpoch||!playing||!playbackForeground||isDestroyed()||isFinishing()||cell.stale||cell.current!=source
-                    ||view.pictureRevision()!=revision||cell.slot<0||cell.slot>=assignedCount||cells[cell.slot]!=cell)return;
-                if(r==null||r[0]+r[1]==0){flashHud("未发现稳定黑边，保留原画面");return;}
-                view.setMode(WallVideoView.FIT);view.trim(r[0],r[1]);scheduleWallSave();
-                flashHud("已裁剪第 "+(cell.slot+1)+" 路 · 双指轻点还原");
-            });
-        });
+    private final AutoBorders borders=new AutoBorders(()->{
+        if(playing){scheduleWallSave();if(singleMode())layoutSubtitle();}
+    });
+    private void toggleBorders(){
+        borders.toggle(this);
+        flashHud(AutoBorders.enabled(this)?"智能黑边已开启 · 全部视频自动检测":"智能黑边已关闭 · 全部还原");
     }
     private void showPictureMode(Cell owner) {
         if (!liveOwner(owner)) return;
         String[] names = {"适应窗口 · 保持原比例", "裁剪铺满 · 保持原比例",
-                "拉伸铺满 · 允许变形", "恢复默认画面", owner.vv.trimX()+owner.vv.trimY()>0?"还原黑边":"智能检测黑边"};
+                "拉伸铺满 · 允许变形", "恢复默认画面 · 本次不裁剪"};
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · 画面比例")
                 .setSingleChoiceItems(names, owner.vv.mode(), (dialog, which) -> {
                     dialog.dismiss();
                     if (!liveOwner(owner)) return;
-                    if(which==4){scanEdges(owner);return;}
-                    owner.vv.setMode(which == 3 ? WallVideoView.FIT : which);
+                    if(which==3){borders.bypass(owner.vv);owner.vv.setMode(WallVideoView.FIT);}
+                    else owner.vv.changeMode(which);
                     if (singleMode()) layoutSubtitle();
                     showControls();
                     flashHud(names[which]);
@@ -6361,7 +6346,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitPlayMode() {
-        cancelScan();
+        borders.reset();
         invalidatePlan();
         saveWall();
         dividers.clearLayout();
@@ -6495,12 +6480,14 @@ public class MainActivity extends AppCompatActivity {
                     && !(singleMode() && abA >= 0 && abB > abA);
             scheduleWallSave();
         });
+        borders.forget(c.vv);
         c.vv.setVideoURI(it.uri());
         if (c.restored == null) c.vv.setMode(prefs.pictureMode());
         if (c.restored!=null){
             c.vv.restorePicture(c.restored.mode,c.restored.scale,c.restored.x,c.restored.y);
-            c.vv.trim(c.restored.trimX,c.restored.trimY);
+            if(AutoBorders.enabled(this))c.vv.trim(c.restored.trimX,c.restored.trimY);
         }
+        borders.bind(c.vv,it.uri());
     }
 
     // ------------------------------------------------- 安全访问 MediaPlayer

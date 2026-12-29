@@ -54,6 +54,10 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
         transform();
     }
 
+    void changeMode(int value){
+        float x=trimX,y=trimY;
+        setMode(value);trim(x,y);
+    }
     void setMode(int value) {
         pictureRevision++;trimX=trimY=0;
         mode = value == CROP || value == STRETCH ? value : FIT;
