@@ -46,6 +46,7 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
     float panY() { return offsetY; }
 
     void restorePicture(int type, float zoom, float x, float y) {
+        pictureRevision++;trimX=trimY=0;
         mode = type == CROP || type == STRETCH ? type : FIT;
         scale = Math.max(1f, Math.min(5f, zoom));
         offsetX = clamp(x);
@@ -54,6 +55,7 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
     }
 
     void setMode(int value) {
+        pictureRevision++;trimX=trimY=0;
         mode = value == CROP || value == STRETCH ? value : FIT;
         scale = 1f;
         offsetX = offsetY = 0f;
@@ -67,6 +69,7 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
     // 以双指中心为锚点，偏移按可平移范围归一化，换布局后仍可恢复。
     void gesture(float ratio, float oldX, float oldY, float x, float y) {
         if (videoWidth <= 0 || videoHeight <= 0 || !(ratio > 0f)) return;
+        pictureRevision++;
         float next = Math.max(1f, Math.min(5f, scale * ratio));
         float k = next / scale;
         float dx = x - getWidth() / 2f - k * (oldX - getWidth() / 2f - offsetX * extentX);
@@ -78,14 +81,25 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
         transform();
     }
 
-    private float imageW, imageH;
+    private float imageW, imageH, trimX, trimY;
+    private int pictureRevision;
+    int pictureRevision(){return pictureRevision;}
+    float trimX(){return trimX;}
+    float trimY(){return trimY;}
+    void trim(float x,float y){
+        pictureRevision++;
+        trimX=x>0&&x<.25f?x:0;
+        trimY=y>0&&y<.25f?y:0;
+        transform();
+    }
 
     private void measureRange() {
         float w = getWidth(), h = getHeight();
-        float sx = w / videoWidth, sy = h / videoHeight;
+        float contentW=videoWidth*(1-2*trimX),contentH=videoHeight*(1-2*trimY);
+        float sx = w / contentW, sy = h / contentH;
         float factor = mode == CROP ? Math.max(sx, sy) : Math.min(sx, sy);
-        imageW = (mode == STRETCH ? w : videoWidth * factor) * scale;
-        imageH = (mode == STRETCH ? h : videoHeight * factor) * scale;
+        imageW = (mode == STRETCH ? w : contentW * factor) * scale;
+        imageH = (mode == STRETCH ? h : contentH * factor) * scale;
         extentX = Math.max(0f, (imageW - w) / 2f);
         extentY = Math.max(0f, (imageH - h) / 2f);
     }
@@ -96,8 +110,9 @@ final class WallVideoView extends TextureView implements TextureView.SurfaceText
         measureRange();
         float left = (w - imageW) / 2f + offsetX * extentX;
         float top = (h - imageH) / 2f + offsetY * extentY;
-        matrix.setScale(imageW / w, imageH / h);
-        matrix.postTranslate(left, top);
+        float fullW=imageW/(1-2*trimX),fullH=imageH/(1-2*trimY);
+        matrix.setScale(fullW/w,fullH/h);
+        matrix.postTranslate(left-trimX*fullW,top-trimY*fullH);
         setTransform(matrix);
         int bottom = Math.min(h, Math.round(top + imageH));
         if (bottom != pictureBottom) {

@@ -4,7 +4,7 @@ import android.content.Context;
 import org.json.*;
 import java.util.*;
 
-/** 只记录最后一次本地视频墙，不持有播放器、文件内容或临时授权。 */
+/** 最近及命名视频墙共用的快照，不持有播放器、文件内容或临时授权。 */
 final class WallSession {
     static final class Row {
         long id, added, bytes;
@@ -13,11 +13,12 @@ final class WallSession {
         int policy, interval;
         int sourceOverride=-1, positionOverride=-1;
         boolean running, locked;
-        float scale, x, y;
+        float scale, x, y, trimX, trimY;
 
         Row(MediaItem item, int ms, boolean playing, boolean lock, WallVideoView view) {
             id=item.id; added=item.dateAdded; bytes=item.sizeBytes;
             position=Math.max(0,ms); running=playing; locked=lock;
+            trimX=view.trimX();trimY=view.trimY();
             mode=view.mode(); scale=view.scaleFactor(); x=view.panX(); y=view.panY();
         }
 
@@ -33,6 +34,7 @@ final class WallSession {
             id=o.getLong("id"); added=o.getLong("added"); bytes=o.getLong("bytes");
             position=Math.max(0,o.getInt("ms")); mode=o.getInt("mode");
             running=o.getBoolean("play"); locked=o.getBoolean("lock");
+            trimX=(float)o.optDouble("trimX",0);trimY=(float)o.optDouble("trimY",0);
             scale=(float)o.getDouble("scale"); x=(float)o.getDouble("x"); y=(float)o.getDouble("y");
             if (!Float.isFinite(scale) || !Float.isFinite(x) || !Float.isFinite(y))
                 throw new JSONException("Invalid transform");
@@ -48,6 +50,7 @@ final class WallSession {
                     .put("sourceOverride",sourceOverride).put("positionOverride",positionOverride)
                     .put("level",level).put("audible",audible)
                     .put("ms",position).put("mode",mode).put("play",running).put("lock",locked)
+                    .put("trimX",trimX).put("trimY",trimY)
                     .put("scale",scale).put("x",x).put("y",y);
         }
     }
@@ -79,19 +82,24 @@ final class WallSession {
     }
 
     void save(Context context) {
+        String raw=encode();if(raw!=null)store(context).edit().putString("last",raw).apply();
+    }
+    String encode() {
         try {
             JSONArray a=new JSONArray();
             for (Row row:rows) a.put(row.json());
             JSONObject o=new JSONObject().put("rows",a).put("layout",layout).put("fill",fill)
                     .put("audio",audio).put("focus",focus).put("shuffle",shuffle).put("random",random)
                     .put("manual",manual).put("flat",order(flat)).put("top",order(top));
-            store(context).edit().putString("last",o.toString()).apply();
-        } catch (JSONException ignored) { }
+            return o.toString();
+        } catch (JSONException | RuntimeException ignored) { return null; }
     }
 
     static WallSession load(Context context,int limit) {
+        return decode(store(context).getString("last",""),limit);
+    }
+    static WallSession decode(String raw,int limit){
         try {
-            String raw=store(context).getString("last","");
             if (raw.isEmpty()) return null;
             JSONObject o=new JSONObject(raw);
             JSONArray a=o.getJSONArray("rows");

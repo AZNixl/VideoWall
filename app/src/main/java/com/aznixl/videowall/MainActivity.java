@@ -571,6 +571,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        cancelScan();
         policyResumed = false;
         invalidatePlan();
         cancelPlayerGestures();
@@ -626,9 +627,13 @@ public class MainActivity extends AppCompatActivity {
      */
     private void saveWall() {
         ui.removeCallbacks(delayedWallSave);
-        if (!playing || !playbackForeground || assignedCount<1 || cells.length<assignedCount) return;
+        if(!playing||!playbackForeground)return;
         lastWallSave=android.os.SystemClock.elapsedRealtime();
-        if (!prefs.rememberPick()) { WallSession.clear(this); return; }
+        if(!prefs.rememberPick()){WallSession.clear(this);return;}
+        WallSession wall=captureWall();if(wall!=null)wall.save(this);
+    }
+    private WallSession captureWall() {
+        if (!playing || !playbackForeground || assignedCount<1 || cells.length<assignedCount) return null;
         WallSession wall=new WallSession();
         wall.layout=prefs.layoutMode();
         wall.audio=prefs.audioMode();
@@ -641,7 +646,7 @@ public class MainActivity extends AppCompatActivity {
         wall.top=displayOrder;
         for (int i=0;i<assignedCount;i++) {
             Cell c=cells[i];
-            if (c.current==null) return;
+            if (c.current==null) return null;
             if (c.restored!=null) {
                 c.restored.locked=c.shuffleLocked;
                 c.restored.policy=c.policy.mode;
@@ -665,7 +670,7 @@ public class MainActivity extends AppCompatActivity {
             row.interval = c.policy.seconds;
             wall.rows.add(row);
         }
-        wall.save(this);
+        return wall;
     }
 
     private void updateResumeWall() {
@@ -678,8 +683,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void restoreWall() {
         if (playing || loading || !prefs.rememberPick()) return;
-        WallSession wall=WallSession.load(this,EXPERIMENT_LIMIT);
-        if (wall==null) return;
+        restoreSaved(WallSession.load(this,EXPERIMENT_LIMIT),false);
+    }
+    private void restoreSaved(WallSession wall,boolean named){
+        if (wall==null||playing||loading) return;
         int request=++prepareRequest;
         Map<Long,String> hidden=Prefs.parseFolders(prefs.excludedFolders());
         Map<Long,MediaItem> available=new HashMap<>();
@@ -700,11 +707,11 @@ public class MainActivity extends AppCompatActivity {
             }
             ui.post(() -> {
                 if (request!=prepareRequest || playing || !playbackForeground || isFinishing()
-                        || isDestroyed() || !prefs.rememberPick()) return;
-                if (kept.isEmpty()) { toast("上次视频均不可用，请检查文件或访问权限"); return; }
+                        || isDestroyed() || (!named&&!prefs.rememberPick())) return;
+                if (kept.isEmpty()) { toast("视频已隐藏、移动或不可读，请检查文件和权限"); return; }
                 Runnable resume=() -> {
                     if (request==prepareRequest && !playing && playbackForeground && !isFinishing()
-                            && !isDestroyed() && prefs.rememberPick()) openWall(sources,wall,kept);
+                            && !isDestroyed() && (named||prefs.rememberPick())) openWall(sources,wall,kept);
                 };
                 if (kept.size()==wall.rows.size()) resume.run();
                 else new MaterialAlertDialogBuilder(this).setTitle("部分视频不可用")
@@ -750,6 +757,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
+        cancelScan();borderWorker.shutdownNow();
         if(covers!=null)covers.close();
         thumbCache.evictAll();
         pool.shutdownNow();
@@ -762,6 +770,7 @@ public class MainActivity extends AppCompatActivity {
             exitPlayMode();
             return;
         }
+        if(filter!=null&&!introShowing){clearFilter();return;}
         if (openedFolder != null) {
             showFolders();
             return;
@@ -1300,6 +1309,8 @@ public class MainActivity extends AppCompatActivity {
                 return prefs.browseMode();
             }
         }, i -> {
+            filter=null;
+            pageStart=0;
             prefs.setBrowseMode(i);
             // 换模式时把"当前文件夹"归零，否则从文件夹切到视频再切回来会停在上次那个文件夹里
             openedFolder = null;
@@ -1580,6 +1591,14 @@ public class MainActivity extends AppCompatActivity {
         }
         FinishUi.toolbar(top,CARD);
         col.addView(top);
+        LinearLayout shortcuts=new LinearLayout(this);shortcuts.setPadding(d(12),0,d(12),d(5));
+        searchButton=libraryButton("搜索与筛选",v->filterDialog());
+        shortcuts.addView(searchButton,new LinearLayout.LayoutParams(0,-2,1));
+        shortcuts.addView(libraryButton("我的视频墙",v->{
+            if(loading){toast("正在加载媒体库");return;}
+            new WallShelf(this).show(w->restoreSaved(w,true));
+        }),new LinearLayout.LayoutParams(0,-2,1));
+        col.addView(shortcuts);
         resumeWall = new TextView(this);
         resumeWall.setTextSize(16);
         resumeWall.setTextColor(ACCENT);
@@ -1609,10 +1628,11 @@ public class MainActivity extends AppCompatActivity {
         breadcrumb.setGravity(Gravity.CENTER_VERTICAL);
         breadcrumb.setPadding(d(14), d(4), d(14), d(10));
         breadcrumb.setVisibility(View.GONE);
-        breadcrumb.setOnClickListener(v -> showFolders());
+        breadcrumb.setOnClickListener(v -> {if(filter!=null)clearFilter();else showFolders();});
         col.addView(breadcrumb);
 
         ScrollView sv = new ScrollView(this);
+        libraryScroll=sv;
         if(!FinishUi.styled())sv.setBackgroundColor(BG);
         listContainer = new LinearLayout(this);
         listContainer.setOrientation(LinearLayout.VERTICAL);
@@ -1638,6 +1658,7 @@ public class MainActivity extends AppCompatActivity {
         slotsBar.setOrientation(LinearLayout.HORIZONTAL);
         slotScroller = new HorizontalScrollView(this);
         slotScroller.setHorizontalScrollBarEnabled(false);
+        slotsBar.setOnDragListener(this::slotDrag);
         slotScroller.addView(slotsBar, new FrameLayout.LayoutParams(-2, -2));
         pickBottomBar.addView(slotScroller, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1671,6 +1692,118 @@ public class MainActivity extends AppCompatActivity {
         return col;
     }
 
+    private TextView searchButton;
+    private WallFilter filter;
+    private ScrollView libraryScroll;
+    private int pageStart;
+    private TextView libraryButton(String text,View.OnClickListener tap){
+        TextView v=new TextView(this);v.setText(text);v.setTextSize(16);v.setTextColor(ACCENT);
+        v.setGravity(Gravity.CENTER);v.setMinHeight(d(48));v.setBackground(WallUi.ripple(this,CHIP,14,ACCENT));
+        v.setOnClickListener(tap);return v;
+    }
+    private boolean slotDrag(View area,android.view.DragEvent e){
+        if(!(e.getLocalState() instanceof MediaItem)||playing||loading)return false;
+        MediaItem item=(MediaItem)e.getLocalState();int action=e.getAction();
+        if(action==android.view.DragEvent.ACTION_DRAG_ENDED){
+            for(int i=0;i<slotsBar.getChildCount();i++)slotsBar.getChildAt(i).setAlpha(1);return true;
+        }
+        if(!picked.contains(item))return false;
+        if(action==android.view.DragEvent.ACTION_DRAG_STARTED)return true;
+        if(action==android.view.DragEvent.ACTION_DRAG_EXITED){
+            for(int i=0;i<slotsBar.getChildCount();i++)slotsBar.getChildAt(i).setAlpha(1);return true;
+        }
+        if(action!=android.view.DragEvent.ACTION_DRAG_LOCATION&&action!=android.view.DragEvent.ACTION_DROP)return true;
+        int x=Math.round(e.getX());
+        int local=x-slotScroller.getScrollX();
+        if(action==android.view.DragEvent.ACTION_DRAG_LOCATION){
+            if(local<d(24))slotScroller.scrollBy(-d(9),0);
+            else if(local>slotScroller.getWidth()-d(24))slotScroller.scrollBy(d(9),0);
+        }
+        // Android transforms drag coordinates to the receiving view's local content space.
+        int closest=-1,dist=Integer.MAX_VALUE;
+        for(int i=0;i<slotsBar.getChildCount();i++){
+            View child=slotsBar.getChildAt(i);int delta=Math.abs(x-(child.getLeft()+child.getRight())/2);
+            if(delta<dist){closest=i;dist=delta;}
+        }
+        if(closest<0||closest>=picked.size())return false;
+        if(action==android.view.DragEvent.ACTION_DRAG_LOCATION){
+            for(int i=0;i<slotsBar.getChildCount();i++)slotsBar.getChildAt(i).setAlpha(i==closest?.55f:1f);
+            return true;
+        }
+        if(WallFilter.move(picked,item,picked.get(closest))){++prepareRequest;savePick();ui.post(this::renderSlots);}
+        return true;
+    }
+    private android.widget.Spinner selector(LinearLayout box,String label,String[] options,int index){
+        TextView t=new TextView(this);t.setText(label);t.setTextSize(15);t.setTextColor(MUTED);t.setPadding(0,d(10),0,0);box.addView(t);
+        android.widget.Spinner spin=new android.widget.Spinner(this);spin.setContentDescription(label);
+        android.widget.ArrayAdapter<String> adapter=new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_item,options);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);spin.setAdapter(adapter);spin.setSelection(index);
+        box.addView(spin,new LinearLayout.LayoutParams(-1,d(48)));return spin;
+    }
+    private void filterDialog(){
+        if(loading){toast("正在读取媒体库");return;}
+        WallFilter old=filter==null?new WallFilter():filter;
+        LinearLayout p=new LinearLayout(this);p.setOrientation(LinearLayout.VERTICAL);p.setPadding(d(22),d(6),d(22),d(8));
+        android.widget.EditText input=new android.widget.EditText(this);input.setSingleLine();input.setTextSize(17);
+        input.setHint("文件名或目录 · 空格分隔关键词");input.setText(old.query);input.setSelection(old.query.length());p.addView(input);
+        android.widget.Spinner shape=selector(p,"画面方向",WallFilter.SHAPES,old.shape);
+        android.widget.Spinner time=selector(p,"视频时长",WallFilter.TIMES,old.time);
+        android.widget.Spinner size=selector(p,"分辨率 · 按短边像素",WallFilter.SIZES,old.size);
+        ScrollView scroll=new ScrollView(this);scroll.addView(p);
+        new MaterialAlertDialogBuilder(this).setTitle("搜索与筛选 · 全媒体库").setView(scroll)
+            .setNegativeButton("取消",null).setNeutralButton("清空",(dlg,i)->clearFilter())
+            .setPositiveButton("查看结果",(dlg,i)->{
+                filter=new WallFilter();filter.search(input.getText().toString());filter.shape=shape.getSelectedItemPosition();
+                filter.time=time.getSelectedItemPosition();filter.size=size.getSelectedItemPosition();pageStart=0;
+                refreshPickUi();libraryScroll.scrollTo(0,0);
+            }).show();
+    }
+    private void clearFilter(){
+        filter=null;pageStart=0;
+        if(openedFolder!=null){breadcrumb.setText("‹  "+openedFolder.name);breadcrumb.setVisibility(View.VISIBLE);}
+        else breadcrumb.setVisibility(View.GONE);
+        refreshPickUi();libraryScroll.scrollTo(0,0);
+    }
+    private void renderMatches(){
+        MediaFolder results=new MediaFolder(-1,"筛选结果");
+        java.util.Set<Long> hidden=Prefs.parseFolders(prefs.excludedFolders()).keySet();
+        for(MediaItem it:allItems)if(!hidden.contains(it.bucketId)&&filter.matches(it.name,it.bucketName+" "+it.relDir,it.videoW,it.videoH,it.durationMs))results.items.add(it);
+        Collections.sort(results.items,itemComparator());
+        searchButton.setText("修改筛选 · "+results.items.size());
+        breadcrumb.setText("‹  退出筛选  "+filter.query);breadcrumb.setSingleLine(true);breadcrumb.setEllipsize(android.text.TextUtils.TruncateAt.END);breadcrumb.setVisibility(View.VISIBLE);
+        renderVideos(results);
+        if(results.items.isEmpty())listContainer.addView(hint("无匹配视频，请修改筛选条件"));
+        else listContainer.addView(libraryButton("从结果随机组墙",v->randomWall(results.items)),0);
+    }
+    private void randomWall(List<MediaItem> source){
+        if(playing||loading)return;
+        java.util.Set<Long> hidden=Prefs.parseFolders(prefs.excludedFolders()).keySet();
+        Map<Long,MediaItem> eligible=new LinkedHashMap<>();
+        for(MediaItem it:source)if(!hidden.contains(it.bucketId))eligible.put(it.id,it);
+        int max=Math.min(EXPERIMENT_LIMIT,eligible.size());if(max<1){toast("没有可用视频");return;}
+        String[] names=new String[max];for(int i=0;i<max;i++)names[i]=(i+1)+" 路";
+        new MaterialAlertDialogBuilder(this).setTitle("随机组墙 · 替换当前选片并播放")
+            .setItems(names,(dlg,i)->{
+                if(playing||loading)return;
+                List<MediaItem> draw=WallFilter.sample(new ArrayList<>(eligible.values()),i+1,wallRandom);
+                picked.clear();picked.addAll(draw);savePick();refreshPickUi();startPlayMode();
+            }).setNegativeButton("取消",null).show();
+    }
+    private View pager(MediaFolder source,int first,int last){
+        LinearLayout line=new LinearLayout(this);
+        for(int direction:new int[]{-1,0,1}){
+            TextView button=libraryButton(direction<0?"上一页":direction>0?"下一页":(first/80+1)+" / "+((source.items.size()+79)/80),v->{
+                pageStart=first+direction*80;
+                if(filter!=null)renderMatches();else renderVideos(source);
+                libraryScroll.scrollTo(0,0);
+            });
+            boolean enabled=direction<0?first>0:direction>0&&last<source.items.size();
+            button.setEnabled(enabled);if(!enabled&&direction!=0)button.setAlpha(.45f);
+            line.addView(button,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        return line;
+    }
+
     private void renderSlots() {
         slotsBar.removeAllViews();
         int count = picked.size();
@@ -1702,6 +1835,10 @@ public class MainActivity extends AppCompatActivity {
                 slot.addView(label, badge);
                 slot.setContentDescription("移除第 " + (i + 1) + " 路：" + item.name);
                 slot.setFocusable(true);
+                slot.setOnLongClickListener(v->{
+                    if(picked.size()<2||playing||loading)return false;
+                    return v.startDragAndDrop(android.content.ClipData.newPlainText("排序",""),new View.DragShadowBuilder(v),item,0);
+                });
                 slot.setOnClickListener(v -> {
                     if (!picked.remove(item)) return;
                     savePick();
@@ -1729,6 +1866,7 @@ public class MainActivity extends AppCompatActivity {
     private void refreshPickUi() {
         String raw=prefs.excludedFolders();
         if(!lastHidden.equals(raw)){
+            filter=null;pageStart=0;
             lastHidden=raw;
             openedFolder=null;
             breadcrumb.setVisibility(View.GONE);
@@ -1740,6 +1878,8 @@ public class MainActivity extends AppCompatActivity {
         updateResumeWall();
         renderSlots();
 
+        if(filter!=null&&!loading){renderMatches();return;}
+        if(searchButton!=null)searchButton.setText("搜索与筛选");
         // 树形 / 视频模式没有"当前文件夹"的概念，先归零
         int mode = prefs.browseMode();
         if (mode != Prefs.BROWSE_FOLDER) {
@@ -1757,6 +1897,7 @@ public class MainActivity extends AppCompatActivity {
             breadcrumb.setVisibility(View.GONE);
         }
         if (openedFolder == null) {
+            breadcrumb.setVisibility(View.GONE);
             renderFolders();
         } else {
             renderVideos(openedFolder);
@@ -1920,9 +2061,10 @@ public class MainActivity extends AppCompatActivity {
         for(TreeNode child:node.children.values())collectTree(child,result);
     }
     private void folderTools(String label,List<MediaItem> items,boolean canHide){
-        String[] actions=canHide?new String[]{"批量刮削本地封面","隐藏文件夹"}:new String[]{"批量刮削本地封面"};
+        String[] actions=canHide?new String[]{"批量刮削本地封面","随机组墙","隐藏文件夹"}:new String[]{"批量刮削本地封面","随机组墙"};
         new MaterialAlertDialogBuilder(this).setTitle(label).setItems(actions,(dialog,index)->{
             if(index==0){covers.batch(items);return;}
+            if(index==1){randomWall(items);return;}
             LinkedHashMap<Long,String> add=new LinkedHashMap<>();
             for(MediaItem it:items)add.put(it.bucketId,it.relDir==null||it.relDir.isEmpty()?it.bucketName:it.relDir);
             new MaterialAlertDialogBuilder(this).setTitle("隐藏「"+label+"」？")
@@ -1984,6 +2126,7 @@ public class MainActivity extends AppCompatActivity {
     // ---- 文件夹列表
 
     private void showFolders() {
+        pageStart=0;
         openedFolder = null;
         breadcrumb.setVisibility(View.GONE);
         renderFolders();
@@ -2061,6 +2204,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openFolder(MediaFolder f) {
+        pageStart=0;libraryScroll.scrollTo(0,0);
         openedFolder = f;
         breadcrumb.setText("‹  " + f.name);
         breadcrumb.setVisibility(View.VISIBLE);
@@ -2178,8 +2322,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderVideos(MediaFolder f) {
         listContainer.removeAllViews();
+        if(loading){listContainer.addView(hint("正在读取媒体库…"));return;}
+        int first=pageStart>=f.items.size()||pageStart<0?0:pageStart;
+        int last=Math.min(f.items.size(),first+80);
+        if(f.items.size()>80)listContainer.addView(pager(f,first,last));
         if (prefs.folderGrid()) {
-            for (int i = 0; i < f.items.size(); i += 2) {
+            for (int i = first; i < last; i += 2) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
@@ -2188,7 +2336,7 @@ public class MainActivity extends AppCompatActivity {
                 for (int k = 0; k < 2; k++) {
                     LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
                     clp.setMargins(k == 0 ? 0 : d(4), 0, k == 0 ? d(4) : 0, 0);
-                    if (i + k < f.items.size()) {
+                    if (i + k < last) {
                         row.addView(videoCard(f.items.get(i + k)), clp);
                     } else {
                         row.addView(new View(this), clp);
@@ -2197,10 +2345,9 @@ public class MainActivity extends AppCompatActivity {
                 listContainer.addView(row);
             }
         } else {
-            for (MediaItem it : f.items) {
-                listContainer.addView(videoRow(it));
-            }
+            for (int i=first;i<last;i++)listContainer.addView(videoRow(f.items.get(i)));
         }
+        if(f.items.size()>80)listContainer.addView(pager(f,first,last));
     }
 
     /** 两列网格里的视频卡：缩略图（右上角带勾）+ 文件名 + 时长/大小。 */
@@ -2516,10 +2663,16 @@ public class MainActivity extends AppCompatActivity {
         layoutButton = pillIconFlat(R.drawable.ic_view_grid, v -> {
             // 放大态下排布被那一格占着，先退出放大，否则改了排布看不出任何变化
             if (zoomed >= 0) restoreFromZoom();
-            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格"};
+            String[] names = {"自适应宫格", "横向一字排开", "顶部＋主屏＋右侧栏", "顶部固定＋等分宫格", "保存当前视频墙", "智能黑边 · 当前窗口"};
             new MaterialAlertDialogBuilder(this)
                     .setTitle("播放布局")
                     .setSingleChoiceItems(names, prefs.layoutMode(), (dialog, which) -> {
+                        if(which>=4){
+                            dialog.dismiss();
+                            if(!playing||assignedCount<1)return;
+                            if(which==4)new WallShelf(this).save(captureWall());else scanEdges(cells[focused]);
+                            return;
+                        }
                         prefs.setLayoutMode(which);
                         applyLayoutMode(true);
                         showControls();
@@ -5839,15 +5992,41 @@ public class MainActivity extends AppCompatActivity {
                 replace == null ? "收藏夹 · 添加视频" : "收藏夹 · 更换视频源").show();
     }
 
+    private final ExecutorService borderWorker=Executors.newSingleThreadExecutor();
+    private java.util.concurrent.Future<?> scanJob;
+    private int scanEpoch;
+    private void cancelScan(){
+        scanEpoch++;if(scanJob!=null)scanJob.cancel(true);scanJob=null;
+    }
+    private void scanEdges(Cell cell){
+        if(!playing||cell==null||cell.stale||cell.current==null||cell.mp==null){toast("请等待视频准备完成");return;}
+        cancelScan();WallVideoView view=cell.vv;
+        if(view.trimX()>0||view.trimY()>0){
+            view.setMode(WallVideoView.FIT);scheduleWallSave();flashHud("已还原完整画面");return;
+        }
+        final MediaItem source=cell.current;int epoch=scanEpoch,revision=view.pictureRevision();
+        flashHud("正在检测第 "+(cell.slot+1)+" 路黑边…");
+        scanJob=borderWorker.submit(()->{
+            float[] r=BarSampler.sample(getApplicationContext(),source);
+            ui.post(()->{
+                if(epoch!=scanEpoch||!playing||!playbackForeground||isDestroyed()||isFinishing()||cell.stale||cell.current!=source
+                    ||view.pictureRevision()!=revision||cell.slot<0||cell.slot>=assignedCount||cells[cell.slot]!=cell)return;
+                if(r==null||r[0]+r[1]==0){flashHud("未发现稳定黑边，保留原画面");return;}
+                view.setMode(WallVideoView.FIT);view.trim(r[0],r[1]);scheduleWallSave();
+                flashHud("已裁剪第 "+(cell.slot+1)+" 路 · 双指轻点还原");
+            });
+        });
+    }
     private void showPictureMode(Cell owner) {
         if (!liveOwner(owner)) return;
         String[] names = {"适应窗口 · 保持原比例", "裁剪铺满 · 保持原比例",
-                "拉伸铺满 · 允许变形", "恢复默认画面"};
+                "拉伸铺满 · 允许变形", "恢复默认画面", owner.vv.trimX()+owner.vv.trimY()>0?"还原黑边":"智能检测黑边"};
         new MaterialAlertDialogBuilder(this)
                 .setTitle("第 " + (owner.slot + 1) + " 路 · 画面比例")
                 .setSingleChoiceItems(names, owner.vv.mode(), (dialog, which) -> {
                     dialog.dismiss();
                     if (!liveOwner(owner)) return;
+                    if(which==4){scanEdges(owner);return;}
                     owner.vv.setMode(which == 3 ? WallVideoView.FIT : which);
                     if (singleMode()) layoutSubtitle();
                     showControls();
@@ -6182,6 +6361,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void exitPlayMode() {
+        cancelScan();
         invalidatePlan();
         saveWall();
         dividers.clearLayout();
@@ -6317,8 +6497,10 @@ public class MainActivity extends AppCompatActivity {
         });
         c.vv.setVideoURI(it.uri());
         if (c.restored == null) c.vv.setMode(prefs.pictureMode());
-        if (c.restored!=null)
+        if (c.restored!=null){
             c.vv.restorePicture(c.restored.mode,c.restored.scale,c.restored.x,c.restored.y);
+            c.vv.trim(c.restored.trimX,c.restored.trimY);
+        }
     }
 
     // ------------------------------------------------- 安全访问 MediaPlayer
@@ -6782,6 +6964,8 @@ public class MainActivity extends AppCompatActivity {
                     MediaStore.Video.Media.SIZE,
                     MediaStore.Video.Media.DURATION,
                     MediaStore.Video.Media.DATE_ADDED,
+                    MediaStore.Video.Media.WIDTH,MediaStore.Video.Media.HEIGHT,
+                    hasRelativePath?MediaStore.Video.Media.ORIENTATION:MediaStore.Video.Media.MIME_TYPE,
                     MediaStore.Video.Media.BUCKET_ID,
                     MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
                     hasRelativePath ? MediaStore.Video.Media.RELATIVE_PATH
@@ -6789,10 +6973,14 @@ public class MainActivity extends AppCompatActivity {
             };
             Cursor c = null;
             try {
-                c = getContentResolver().query(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        proj, null, null,
-                        MediaStore.Video.Media.DATE_ADDED + " DESC");
+                try{
+                    c=getContentResolver().query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,proj,null,null,MediaStore.Video.Media.DATE_ADDED+" DESC");
+                }catch(IllegalArgumentException missingColumns){
+                    List<String> fallback=new ArrayList<>(java.util.Arrays.asList(proj));
+                    fallback.remove(MediaStore.Video.Media.ORIENTATION);
+                    fallback.remove(MediaStore.Video.Media.WIDTH);fallback.remove(MediaStore.Video.Media.HEIGHT);
+                    c=getContentResolver().query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,fallback.toArray(new String[0]),null,null,MediaStore.Video.Media.DATE_ADDED+" DESC");
+                }
                 if (c != null) {
                     int iId = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
                     int iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME);
@@ -6803,7 +6991,9 @@ public class MainActivity extends AppCompatActivity {
                     int iBucketName = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME);
                     int iPath = hasRelativePath ? c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
                             : c.getColumnIndex(MediaStore.Video.Media.DATA);
-                    while (c.moveToNext() && found.size() < 800) {
+                    int iW=c.getColumnIndex(MediaStore.Video.Media.WIDTH),iH=c.getColumnIndex(MediaStore.Video.Media.HEIGHT);
+                    int iRot=hasRelativePath?c.getColumnIndex(MediaStore.Video.Media.ORIENTATION):-1;
+                    while (c.moveToNext()) {
                         long id = c.getLong(iId);
                         String name = c.getString(iName);
                         long size = iSize >= 0 ? c.getLong(iSize) : 0L;
@@ -6820,6 +7010,10 @@ public class MainActivity extends AppCompatActivity {
                                 date,
                                 bucket,
                                 bname == null || bname.isEmpty() ? "未分类" : bname).withSize(size);
+                        int w=iW<0?0:c.getInt(iW),h=iH<0?0:c.getInt(iH);
+                        int rot=iRot<0?0:c.getInt(iRot);
+                        boolean swap=rot==90||rot==270;
+                        item.videoW=swap?h:w;item.videoH=swap?w:h;
                         item.relDir = toRelDir(raw);
                         found.add(item);
                     }
@@ -6874,8 +7068,7 @@ public class MainActivity extends AppCompatActivity {
         }
         loading = true;
         libraryLoadStarted = false;
-        if (openedFolder == null) renderFolders();
-        else renderVideos(openedFolder);
+        listContainer.removeAllViews();listContainer.addView(hint("正在读取媒体库…"));
         loadLibrary();
     }
 
