@@ -76,7 +76,7 @@ final class CoverArt {
             if(Build.VERSION.SDK_INT>=27)return m.getScaledFrameAtTime(t,mode,640,400);
             Bitmap raw=m.getFrameAtTime(t,mode);if(raw==null)return null;
             double scale=Math.min(640d/raw.getWidth(),400d/raw.getHeight());if(scale>=1)return raw;
-            Bitmap small=Bitmap.createScaledBitmap(raw,Math.max(1,(int)(raw.getWidth()*scale)),Math.max(1,(int)(raw.getHeight()*scale)));
+            Bitmap small=Bitmap.createScaledBitmap(raw,Math.max(1,(int)(raw.getWidth()*scale)),Math.max(1,(int)(raw.getHeight()*scale)),true);
             if(small!=raw)raw.recycle();return small;
         }catch(RuntimeException ex){return null;}finally{try{m.release();}catch(Exception ignored){}}
     }
