@@ -1674,6 +1674,7 @@ public class MainActivity extends AppCompatActivity {
         compare.setVisibility(View.GONE);
         compare.setOnClickListener(v -> {
             if (picked.size()==1) CompareActivity.choose(this,picked.get(0).uri());
+            else if(picked.size()>=2&&picked.size()<=4)SlicePicker.show(this,new ArrayList<>(picked));
         });
         pickBottomBar.addView(compare);
         startButton = new TextView(this);
@@ -1857,7 +1858,8 @@ public class MainActivity extends AppCompatActivity {
         }
 
         boolean ready = count > 0;
-        compare.setVisibility(count==1 ? View.VISIBLE : View.GONE);
+        compare.setVisibility(count>=1&&count<=4 ? View.VISIBLE : View.GONE);
+        if(count>=1&&count<=4)compare.setText(count==1?"同片多看 · 多区域 / 时间切片":"多片时间切片 · "+count+" 部 · 每部最多 "+SliceGroups.cap(count)+" 路");
         startButton.setEnabled(ready);
         startButton.setBackground(WallUi.ripple(this, ready ? ACCENT : CHIP,
                 WallUi.BUTTON_RADIUS, ready ? ON_ACCENT : TEXT_PRIMARY));

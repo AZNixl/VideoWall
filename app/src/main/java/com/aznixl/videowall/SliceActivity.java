@@ -21,7 +21,25 @@ public final class SliceActivity extends AppCompatActivity {
     private final AutoBorders borders=new AutoBorders(()->{});
     private final Handler ui=new Handler(Looper.getMainLooper());
     private int n,focus;
-    private long duration;
+    private SliceGroups groups;
+    private android.net.Uri[] sources;
+    private boolean measured,grouped;
+    private String label(int i){return groups.label(i);}
+    private String segment(int i){return groups.counts.length==1?"第 "+(i+1)+" 段":label(i);}
+    private void initSources(){
+        String[] urls=getIntent().getStringArrayExtra("groupUris");
+        int[] sizes=getIntent().getIntArrayExtra("groupCounts");
+        if(urls==null&&sizes==null&&getIntent().getData()!=null){
+            urls=new String[]{getIntent().getData().toString()};sizes=new int[]{getIntent().getIntExtra("count",0)};
+        }
+        if(urls==null||sizes==null||urls.length!=sizes.length)throw new IllegalArgumentException();
+        groups=new SliceGroups(sizes);n=groups.total;grouped=sizes.length>1;
+        sources=new android.net.Uri[urls.length];
+        for(int i=0;i<urls.length;i++){
+            if(urls[i]==null||urls[i].isEmpty())throw new IllegalArgumentException();
+            sources[i]=android.net.Uri.parse(urls[i]);
+        }
+    }
     private int budget, burstLimit, generation;
     private volatile boolean opened;
     private static final int MB=1024*1024;
@@ -154,11 +172,11 @@ public final class SliceActivity extends AppCompatActivity {
     private TextView[] labels;
     private TextView status,play;
     private SeekBar bar;
-    private final ExoPlayer[] engines=new ExoPlayer[9];
-    private final long[] first=new long[9], requested=new long[9];
+    private final ExoPlayer[] engines=new ExoPlayer[SliceGroups.LIMIT];
+    private final long[] first=new long[SliceGroups.LIMIT], requested=new long[SliceGroups.LIMIT];
     private SliceRecovery[] slots;
-    private final SliceLoadControl[] controls=new SliceLoadControl[9];
-    private final AtomicLong[] lastFrame=new AtomicLong[9];
+    private final SliceLoadControl[] controls=new SliceLoadControl[SliceGroups.LIMIT];
+    private final AtomicLong[] lastFrame=new AtomicLong[SliceGroups.LIMIT];
     private final java.util.ArrayDeque<String> log=new java.util.ArrayDeque<>();
     private int dp(int v){ return WallUi.dp(this,v); }
     private TextView button(String name,View.OnClickListener click){
@@ -171,8 +189,7 @@ public final class SliceActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         FinishUi.applyTheme(this);
-        n=getIntent().getIntExtra("count",0);
-        if(n<2 || n>9 || getIntent().getData()==null){finish();return;}
+        try{initSources();}catch(IllegalArgumentException bad){finish();return;}
         layout=new SliceLayout(n);
         slots=new SliceRecovery[n];
         for(int i=0;i<n;i++)slots[i]=new SliceRecovery();
@@ -216,17 +233,23 @@ public final class SliceActivity extends AppCompatActivity {
         setContentView(page);select(0);
         play.setEnabled(false);
         new Thread(()->{
-            long ms=0;
-            android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever();
-            try{
-                reader.setDataSource(this,getIntent().getData());
-                ms=Long.parseLong(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
-            }catch(Exception ignored){}finally{try{reader.release();}catch(Exception ignored){}}
-            long result=ms;
+            for(int g=0;g<sources.length;g++){
+                if(isDestroyed()||isFinishing())return;
+                long ms=0;
+                android.media.MediaMetadataRetriever reader=new android.media.MediaMetadataRetriever();
+                try{
+                    reader.setDataSource(this,sources[g]);
+                    ms=Long.parseLong(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
+                }catch(Exception ignored){}finally{try{reader.release();}catch(Exception ignored){}}
+                try{groups.measure(g,ms);}catch(IllegalArgumentException bad){
+                    ui.post(()->{if(!isDestroyed()&&!isFinishing())new MaterialAlertDialogBuilder(this)
+                        .setMessage(bad.getMessage()).setPositiveButton("返回选片",(d,j)->finish()).setOnCancelListener(d->finish()).show();});
+                    return;
+                }
+            }
             ui.post(()->{
                 if(isDestroyed()||isFinishing())return;
-                if(result<1000L*n){status.setText("时长不足或不可读");return;}
-                duration=result;
+                measured=true;
                 if(foreground)open();
             });
         },"slice-duration").start();
@@ -252,7 +275,7 @@ public final class SliceActivity extends AppCompatActivity {
     private void arrange(){
         int w=grid.getWidth(),h=grid.getHeight();
         if(w<2||h<2)return;
-        WallLayoutEngine.Box[] plan=layout.boxes(w,h);
+        WallLayoutEngine.Box[] plan=grouped&&layout.full<0?groups.grouped(w,h,layout.order):layout.boxes(w,h);
         for(int i=0;i<n;i++){
             WallLayoutEngine.Box q=plan[i];
             // Keep all TextureViews attached; off-screen slots receive no touch or accessibility focus.
@@ -270,18 +293,20 @@ public final class SliceActivity extends AppCompatActivity {
     private void layoutMenu(){
         int id=focus;
         String[] items={layouts[0],layouts[1],layouts[2],layouts[3],
-            "第 "+(id+1)+" 段移到顶部横置","第 "+(id+1)+" 段设为主屏","当前画面比例","恢复默认布局和顺序"};
-        int[] keys=n==2?new int[]{0,1,4,6,7}:new int[]{0,1,2,3,4,5,6,7};
+            segment(id)+" 移到顶部横置",segment(id)+" 设为主屏","当前画面比例","恢复默认布局和顺序","按视频分区"};
+        int[] keys=sources.length>1?new int[]{8,0,1,2,3,4,5,6,7}:n==2?new int[]{0,1,4,6,7}:new int[]{0,1,2,3,4,5,6,7};
         String[] names=new String[keys.length];
-        for(int j=0;j<keys.length;j++)names[j]=(keys[j]==layout.mode?"✓  ":"")+items[keys[j]];
-        new MaterialAlertDialogBuilder(this).setTitle("播放布局 · 第 "+(id+1)+" 段")
+        for(int j=0;j<keys.length;j++)names[j]=(keys[j]==(grouped?8:layout.mode)?"✓  ":"")+items[keys[j]];
+        new MaterialAlertDialogBuilder(this).setTitle("播放布局 · "+segment(id))
             .setItems(names,(d,j)->{
                 int key=keys[j];
-                if(key<4)layout.mode=key;
+                if(key!=6)grouped=(key==8||key==7)&&sources.length>1;
+                if(key==8)layout.reset();
+                else if(key<4)layout.mode=key;
                 else if(key==4)layout.top(id);
                 else if(key==5)layout.primary(id);
                 else if(key==6){
-                    new MaterialAlertDialogBuilder(this).setTitle("第 "+(id+1)+" 段画面")
+                    new MaterialAlertDialogBuilder(this).setTitle(segment(id)+" 画面")
                         .setSingleChoiceItems(new String[]{"完整显示","裁剪填满","拉伸铺满"},views[id].mode(),
                             (dialog,index)->{views[id].changeMode(index);dialog.dismiss();}).show();
                     return;
@@ -304,15 +329,18 @@ public final class SliceActivity extends AppCompatActivity {
         boxes[from].setAlpha(1f);
         overlay.select(focus);
         if(commit && to>=0 && from!=to){layout.swap(from,to);arrange();}
-        else if(commit && to==from){layout.top(from);arrange();}
+        else if(commit && to==from){grouped=false;layout.top(from);arrange();}
     }
     private void add(int i){
         FrameLayout box=boxes[i]=new FrameLayout(this);
         WallVideoView view=views[i]=new WallVideoView(this);
         view.setSurfaceTextureListener(null); // Only Media3 owns this surface, not the system player.
         box.addView(view,new FrameLayout.LayoutParams(-1,-1));
-        TextView label=labels[i]=button("第 "+(i+1)+" 路",null);label.setClickable(false);
+        TextView label=labels[i]=button(label(i),null);label.setClickable(false);
         label.setMinHeight(dp(26));label.setTextSize(13);
+        label.setSingleLine(true);label.setPadding(dp(4),0,dp(4),0);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if(sources.length>1)label.setTextColor(new int[]{0xffaff2ff,0xffffd899,0xffb5ffbb,0xfff6baff}[groups.source[i]]);
         box.addView(label,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.LEFT));
         grid.addView(box,new FrameLayout.LayoutParams(1,1));
         GestureDetector taps=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener(){
@@ -331,7 +359,7 @@ public final class SliceActivity extends AppCompatActivity {
             public boolean onSingleTapUp(MotionEvent e){if(focus!=i)select(i);
                 if(slots[i].broken && slots[i].due==0){
                     slots[i].manual(SystemClock.elapsedRealtime());
-                    labels[i].setText((i+1)+" · 等待重试");
+                    labels[i].setText(label(i)+" · 等待重试");
                 }
                 return true;}
         });
@@ -357,11 +385,11 @@ public final class SliceActivity extends AppCompatActivity {
             }
         });
     }
-    private long cut(int i){return duration*i/n;}
+    private long cut(int i){return groups.start[i];}
     private void open(){
         if(opened)return;
         heartbeat=SystemClock.uptimeMillis();opened=true;
-        for(WallVideoView view:views)borders.bind(view,getIntent().getData());
+        for(int i=0;i<n;i++)borders.bind(views[i],sources[groups.source[i]]);
         budget=(int)Math.max(2*MB,Math.min(12*MB,Runtime.getRuntime().maxMemory()/5/n));
         burstLimit=(int)Math.max(budget,Math.min(20L*MB,Runtime.getRuntime().maxMemory()*45/100/n));
         record("初始化，每路目标 "+budget/1024+" KiB");
@@ -385,7 +413,7 @@ public final class SliceActivity extends AppCompatActivity {
         prepare(initialized++);
         if(initialized<n)ui.postDelayed(this,180);
     }};
-    private long length(int i){return cut(i+1)-cut(i);}
+    private long length(int i){return groups.end[i]-groups.start[i];}
     private boolean locating(){return seeking || (generation>0 && nextSlot<n);}
     private void fail(int i,String reason,boolean retryable,boolean stall,Throwable cause){
         SliceRecovery r=slots[i];
@@ -394,7 +422,7 @@ public final class SliceActivity extends AppCompatActivity {
         long pos=p==null?r.target:p.getCurrentPosition();
         if(requested[i]!=0 && pos==0 && r.target>0)pos=r.target;
         r.fail(SystemClock.elapsedRealtime(),SliceRecovery.clamp(length(i),pos),retryable,stall);
-        String detail=(i+1)+"路 "+reason+" @"+pos+"ms · 峰值 "+(controls[i]==null?0:controls[i].highWater/1024)+" KiB";
+        String detail=label(i)+"路 "+reason+" @"+pos+"ms · 峰值 "+(controls[i]==null?0:controls[i].highWater/1024)+" KiB";
         if(p!=null)detail+=" · 缓冲 "+p.getTotalBufferedDuration()+"ms · 加载 "+p.isLoading();
         if(cause!=null){
             String msg=String.valueOf(cause.getMessage()).replace('\n',' ');
@@ -403,7 +431,7 @@ public final class SliceActivity extends AppCompatActivity {
         logEvent(detail);
         requested[i]=first[i]=0;
         if(p!=null && p.getPlayerError()==null)try{p.pause();}catch(RuntimeException ignored){}
-        labels[i].setText((i+1)+" · "+reason+(r.due!=0?" 待重试":" 点按重试"));
+        labels[i].setText(label(i)+" · "+reason+(r.due!=0?" 待重试":" 点按重试"));
     }
     private void retire(int i){
         ExoPlayer old=engines[i];
@@ -426,7 +454,7 @@ public final class SliceActivity extends AppCompatActivity {
         operation="重建第"+(i+1)+"路";
         retire(i);
         slots[i].begin();
-        logEvent((i+1)+"路 重建 #"+slots[i].attempts+" @"+slots[i].target+"ms");
+        logEvent(label(i)+"路 重建 #"+slots[i].attempts+" @"+slots[i].target+"ms");
         prepare(i);
         nextRepair=SystemClock.elapsedRealtime()+1200;
     }
@@ -437,7 +465,7 @@ public final class SliceActivity extends AppCompatActivity {
         long after=Math.min(8000,length(i)-200-target);
         if(after<=0 || !p.isCurrentMediaItemSeekable() || p.getCurrentTracks().isEmpty())return;
         requested[i]=SystemClock.elapsedRealtime();first[i]=0;
-        logEvent((i+1)+"路 单路关键帧定位 @"+anchor+"ms");
+        logEvent(label(i)+"路 单路关键帧定位 @"+anchor+"ms");
         try{
             p.setSeekParameters(new SeekParameters(0,after*1000));
             p.seekTo(target);
@@ -491,8 +519,8 @@ public final class SliceActivity extends AppCompatActivity {
             });
             androidx.media3.common.MediaItem.ClippingConfiguration clip=
                 new androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(cut(i)).setEndPositionMs(cut(i+1)).build();
-            p.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(getIntent().getData())
+                    .setStartPositionMs(cut(i)).setEndPositionMs(groups.end[i]).build();
+            p.setMediaItem(new androidx.media3.common.MediaItem.Builder().setUri(sources[groups.source[i]])
                 .setClippingConfiguration(clip).build(),r.target);
             p.prepare();
             if(!r.broken)p.setPlayWhenReady(playing);
@@ -539,7 +567,7 @@ public final class SliceActivity extends AppCompatActivity {
         long clock=SystemClock.elapsedRealtime();
         r.userSeek(SliceRecovery.relative(length(i),value),clock);
         if(r.broken){
-            if(r.due!=0)labels[i].setText((i+1)+" · 等待重试");
+            if(r.due!=0)labels[i].setText(label(i)+" · 等待重试");
             return;
         }
         if(engines[i]==null)return; // bootstrap will use r.target directly
@@ -584,13 +612,13 @@ public final class SliceActivity extends AppCompatActivity {
                     if(r.broken)continue;
                 }
             }else if(p.isPlaying()&&!locating()){
-                if(r.healthy(clock,pos,fresh))logEvent((i+1)+"路 稳定播放 5 秒，重试计数复位");
+                if(r.healthy(clock,pos,fresh))logEvent(label(i)+"路 稳定播放 5 秒，重试计数复位");
             }else r.resetSample();
             if(state==Player.STATE_READY)ready++;
             if(i==focus&&!locating()&&state==Player.STATE_READY)
-                bar.setProgress((int)(pos*10000/(cut(i+1)-cut(i))));
+                bar.setProgress((int)(pos*10000/length(i)));
             slow=Math.max(slow,first[i]);
-            String text=(i+1)+" · "+(state==Player.STATE_BUFFERING?(r.attempts>0?"恢复中 "+r.attempts:"缓冲中"):
+            String text=label(i)+" · "+(state==Player.STATE_BUFFERING?(r.attempts>0?"恢复中 "+r.attempts:"缓冲中"):
                 p.isPlaying() && !fresh ? "等画面" : PlayerUi.time(cut(i)+pos));
             if(!text.contentEquals(labels[i].getText()))labels[i].setText(text);
         }
@@ -604,7 +632,7 @@ public final class SliceActivity extends AppCompatActivity {
     @Override protected void onResume(){
         super.onResume();foreground=true;borders.resume(this);watch();
         if(soundButton!=null)refreshSound();
-        if(duration<=0)return;
+        if(!measured)return;
         if(!opened){open();return;}
         if(initialized<n)ui.post(bootstrap);
         if(generation>0&&nextSlot<n)ui.post(advance);

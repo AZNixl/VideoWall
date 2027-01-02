@@ -15,10 +15,10 @@ public final class CompareActivity extends AppCompatActivity {
         new MaterialAlertDialogBuilder(ctx).setTitle("同片多看")
             .setItems(new String[]{"多区域 · 全景＋局部","时间切片","切片诊断"},(d,mode)->{
                 if(mode==2){SliceActivity.diagnostics(ctx);return;}
-                int[] sizes=mode==0 ? new int[]{3,4,5} : new int[]{2,4,6,9};
+                int[] sizes=mode==0 ? new int[]{3,4,5} : new int[]{2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
                 String[] names=new String[sizes.length];
                 for(int i=0;i<sizes.length;i++) names[i]=sizes[i]+" 路";
-                new MaterialAlertDialogBuilder(ctx).setTitle("选择路数")
+                new MaterialAlertDialogBuilder(ctx).setTitle(mode==1?"时间切片 · 最多 16 路":"选择路数")
                     .setItems(names,(dialog,index)->ctx.startActivity(new Intent(ctx,mode==1 ? SliceActivity.class : CompareActivity.class)
                         .setData(uri).putExtra("count",sizes[index]))).show();
             }).show();
